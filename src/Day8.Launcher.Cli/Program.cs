@@ -218,6 +218,9 @@ internal static class Program
             if (nui != null) extra.Add(NuiPackage.GameArg(nui));
         }
         if (Environment.GetCommandLineArgs().Contains("--verify")) extra.Add("-day8verify"); // Day8Core checks icons, localization and assets of content resources after spawning
+        // Developer hook: extra game arguments, separated by ';' (e.g. DAY8_GAME_ARGS="-day8nui=Z:\...\Day8Nui.exe;-day8nuitest=res/index.html").
+        if (Environment.GetEnvironmentVariable("DAY8_GAME_ARGS") is string more)
+            extra.AddRange(more.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         var (file, cmdArgs, _) = GameStarter.Command(g, ip, port, null, server?.Name, shots, loadscreen, extra);
         Console.WriteLine((dryRun ? "Would run: " : "Starting: ") + GameStarter.Describe(file, cmdArgs));
         if (dryRun) return 0;
