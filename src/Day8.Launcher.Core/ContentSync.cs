@@ -199,7 +199,7 @@ namespace Day8.Launcher
                 Directory.CreateDirectory(resDir);
                 result.ContentDir = resDir;
             }
-            // UI pages: the first resource that declares a loading screen (or switches the default off) wins, like FiveM.
+            // UI pages: the first resource that declares a loading screen (or switches the default off) wins.
             foreach (var p in manifest.Packs.Where(p => p.Kind == "resource"))
             {
                 var dir = Path.Combine(packsDir, "resources", p.Name);

@@ -473,7 +473,7 @@ namespace Day8.Launcher.App
             "The server may be restarting or busy: wait a minute and press Retry.", "Check your internet connection.",
             "If it keeps failing, tell the server's owner: the details below say which file."), () => Task.CompletedTask);
 
-        /// <summary>FiveM-style error screen: the three steps with the one that failed, what to do, the details and Retry.</summary>
+        /// <summary>Error screen: the three steps with the one that failed, what to do, the details and Retry.</summary>
         private void ShowError(LaunchFailure f, Func<Task> retry)
         {
             LauncherLog.Write($"join failed at {f.Step}: {f.Title} | {f.Details}");
