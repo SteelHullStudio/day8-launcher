@@ -599,7 +599,7 @@ namespace Day8.Launcher.App
                 info.Children.Add(new TextBlock { Text = "CONTINUE PLAYING", FontSize = 11, Foreground = Accent, FontWeight = FontWeight.SemiBold });
                 info.Children.Add(new TextBlock { Text = lastServer?.Name ?? last.Name ?? last.Address, FontSize = 28, FontWeight = FontWeight.Bold, FontFamily = Heading, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
                 info.Children.Add(new TextBlock { Text = (lastServer != null ? $"{lastServer.Players}/{lastServer.MaxPlayers} players  ·  {lastServer.World}  ·  " : "offline right now  ·  ") + "played " + Ago(last.When), Foreground = Muted });
-                if (!string.IsNullOrEmpty(lastServer?.Description)) info.Children.Add(new TextBlock { Text = lastServer.Description, Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 720 });
+                if (!string.IsNullOrEmpty(lastServer?.Description)) info.Children.Add(new TextBlock { Text = lastServer.Description, Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left });
                 var join = new Button { Content = "JOIN", FontSize = 18, FontWeight = FontWeight.Bold, FontFamily = Heading, Background = Accent, Foreground = Brushes.White, Padding = new Thickness(36, 12), CornerRadius = new CornerRadius(2), VerticalAlignment = VerticalAlignment.Center, IsEnabled = !_busy && (lastServer != null || last.Address != null), Tag = "play" };
                 join.Click += async (_, __) => { if (lastServer != null) { _selected = lastServer; await Launch(lastServer.Address, false, lastServer); } else await Launch(last.Address, false); };
                 _playButtons.Add(join);
