@@ -129,7 +129,7 @@ namespace Day8.Launcher.App
             try
             {
                 using var ws = typeof(MainWindow).Assembly.GetManifestResourceStream("day8-wordmark.png");
-                if (ws != null) wordmark = new Image { Source = new Avalonia.Media.Imaging.Bitmap(ws), Height = 44, Stretch = Stretch.Uniform };
+                if (ws != null) wordmark = new Image { Source = new Avalonia.Media.Imaging.Bitmap(ws), Height = 52, Stretch = Stretch.Uniform };
             }
             catch { }
             if (wordmark != null) brand.Children.Add(wordmark);
