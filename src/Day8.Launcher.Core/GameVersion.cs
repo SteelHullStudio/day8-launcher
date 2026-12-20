@@ -113,6 +113,18 @@ namespace Day8.Launcher
             return build > 0 ? $"build {build}" : "unknown";
         }
 
+        /// <summary>The installed game's major.minor ("3.5"), for game_version in converted resources; null when unknown.</summary>
+        public static string MajorMinor(GameInstall g)
+        {
+            try
+            {
+                var v = VersionOfBuild(Branches(g?.SteamRoot), Installed(g).build);
+                var m = Regex.Match(v ?? "", @"(\d+)\.(\d+)");
+                return m.Success ? m.Groups[1].Value + "." + m.Groups[2].Value : null;
+            }
+            catch { return null; }
+        }
+
         public static VersionCheck Check(GameInstall g, string serverGameVersion)
         {
             var c = new VersionCheck { ServerVersion = serverGameVersion };

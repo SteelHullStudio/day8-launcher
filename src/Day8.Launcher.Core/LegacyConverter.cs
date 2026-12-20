@@ -1,0 +1,681 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Day8.Launcher
+{
+    public enum ConvertMode
+    {
+        /// <summary>The mod's own XML and assets, unchanged, in a legacy 'xml' resource: works with every XML mod.</summary>
+        LegacyXml,
+        /// <summary>A full port to the Lua content API (content_scripts); refused when the mod uses something Lua cannot express yet.</summary>
+        Lua,
+    }
+
+    public sealed class ConvertOptions
+    {
+        public ConvertMode Mode = ConvertMode.LegacyXml;
+        /// <summary>The resources folder; the resource goes into &lt;OutDir&gt;/&lt;name&gt;.</summary>
+        public string OutDir;
+        /// <summary>major.minor written as game_version (the game it was converted on); null leaves it out.</summary>
+        public string GameVersion;
+        /// <summary>Replace an earlier conversion of the same mod (only ever a folder this converter made).</summary>
+        public bool Overwrite;
+        /// <summary>Only report, write nothing.</summary>
+        public bool CheckOnly;
+        /// <summary>The game's Data/Config folder: a mod's Config file the game has no file for is never read by the game.</summary>
+        public string GameConfigDir;
+    }
+
+    /// <summary>What a conversion did, and everything a player or server owner should know about it.</summary>
+    public sealed class ConvertReport
+    {
+        public string ModName, ModVersion, ResourceName, Target;
+        public ConvertMode Mode;
+        public bool Written;
+        /// <summary>Why nothing was written.</summary>
+        public readonly List<string> Problems = new List<string>();
+        /// <summary>The mod was converted, but part of it will not work with Day8 (it needs code Day8 never loads, ...).</summary>
+        public readonly List<string> Warnings = new List<string>();
+        public readonly List<string> Notes = new List<string>();
+        public int Files, Patches, Texts, Assets;
+        public bool Ok => Problems.Count == 0;
+
+        public string Summary() => Ok
+            ? $"{ModName} → {ResourceName} ({(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}): " +
+              (Mode == ConvertMode.Lua ? $"{Patches} patches, {Texts} texts, {Assets} assets" : $"{Files} files") +
+              (Warnings.Count > 0 ? $", {Warnings.Count} warning(s)" : "") + (Written ? "" : " (not written)")
+            : $"{ModName}: not converted to {(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}: {Problems.Count} problem(s)";
+
+        /// <summary>DAY8_CONVERSION.md, written next to resource.lua.</summary>
+        public string Markdown()
+        {
+            var sb = new StringBuilder();
+            sb.Append("# ").Append(ResourceName).Append("\n\n");
+            sb.Append($"Converted by the Day8 Launcher on {DateTime.Now:yyyy-MM-dd} from the mod `{ModName}`{(string.IsNullOrEmpty(ModVersion) ? "" : " " + ModVersion)} ")
+              .Append(Mode == ConvertMode.Lua ? "to a Lua content resource (`content_scripts`)." : "to a Legacy XML resource (`legacy 'xml'`): the mod's own files, unchanged, in `game/`.")
+              .Append("\nThe original mod was not changed.\n\n");
+            sb.Append(Mode == ConvertMode.Lua
+                ? $"- {Patches} XML patches, {Texts} texts, {Assets} assets.\n"
+                : $"- {Files} files copied.\n");
+            sb.Append("- To use it on a server: copy this folder into the server's `resources/` folder and add `ensure ").Append(ResourceName).Append("` to `day8.cfg`.\n");
+            if (Problems.Count > 0) { sb.Append("\n## Not converted\n\n"); foreach (var p in Problems) sb.Append("- ").Append(p).Append('\n'); }
+            if (Warnings.Count > 0) { sb.Append("\n## Will not work with Day8\n\n"); foreach (var p in Warnings) sb.Append("- ").Append(p).Append('\n'); }
+            if (Notes.Count > 0) { sb.Append("\n## Notes\n\n"); foreach (var p in Notes) sb.Append("- ").Append(p).Append('\n'); }
+            return sb.ToString();
+        }
+    }
+
+    /// <summary>
+    /// Turns a classic XML modlet into a Day8 resource (day8-core docs/SINGLEPLAYER_AND_LEGACY_MODS.md, section 3), in one
+    /// of two ways: Legacy XML (the mod's files unchanged, legacy 'xml') or Lua (content_scripts: PatchXml for every XML
+    /// patch, Text for localization, Asset for bundles and atlas images). The original mod is only read.
+    /// </summary>
+    public static class LegacyConverter
+    {
+        public const string ReportFile = "DAY8_CONVERSION.md";
+        /// <summary>The resource.lua key that marks a folder as made by this converter (custom metadata for Day8).</summary>
+        public const string MarkerKey = "converted_from";
+
+        /// <summary>Game config files the Lua content API can patch (Day8Core LuaContent.PatchFiles).</summary>
+        public static readonly string[] PatchFiles =
+        {
+            "archetypes.xml", "biomes.xml", "blockplaceholders.xml", "blocks.xml", "buffs.xml", "challenges.xml", "dialogs.xml",
+            "entityclasses.xml", "entitygroups.xml", "events.xml", "gameevents.xml", "gamestages.xml", "item_modifiers.xml", "items.xml",
+            "loot.xml", "materials.xml", "misc.xml", "nav_objects.xml", "npc.xml", "painting.xml", "physicsbodies.xml", "progression.xml",
+            "qualityinfo.xml", "quests.xml", "recipes.xml", "rwgmixer.xml", "shapes.xml", "signs.xml", "sounds.xml", "spawning.xml",
+            "traders.xml", "twitch.xml", "twitch_events.xml", "ui_display.xml", "utilityai.xml", "vehicles.xml", "weathersurvival.xml", "worldglobal.xml",
+        };
+        /// <summary>The config files of game 3.5 (Data/Config), used when the game's own folder is not at hand.</summary>
+        private static readonly string[] GameConfigFiles =
+        {
+            "archetypes.xml", "biomes.xml", "blockplaceholders.xml", "blocks.xml", "buffs.xml", "challenges.xml", "dialogs.xml", "dmscontent.xml",
+            "entityclasses.xml", "entitygroups.xml", "events.xml", "gameevents.xml", "gamestages.xml", "item_modifiers.xml", "items.xml",
+            "loadingscreen.xml", "loot.xml", "materials.xml", "misc.xml", "music.xml", "nav_objects.xml", "npc.xml", "painting.xml",
+            "physicsbodies.xml", "progression.xml", "qualityinfo.xml", "quests.xml", "recipes.xml", "rwgmixer.xml", "sandbox_overrides.xml",
+            "shapes.xml", "signs.xml", "sounds.xml", "spawning.xml", "subtitles.xml", "toolbelt.xml", "traders.xml", "twitch.xml",
+            "twitch_events.xml", "ui_display.xml", "utilityai.xml", "vehicles.xml", "videos.xml", "weathersurvival.xml", "worldglobal.xml",
+        };
+        /// <summary>The game's patch operations that PatchXml has.</summary>
+        private static readonly string[] PatchOps = { "set", "setattribute", "removeattribute", "append", "prepend", "insertBefore", "insertAfter", "remove" };
+        /// <summary>Files Asset may copy (Day8Core LuaContent.AssetExtensions).</summary>
+        private static readonly string[] AssetExtensions = { ".unity3d", ".bundle", ".png", ".jpg", ".jpeg", ".tga", ".wav", ".ogg", ".mp3", ".txt" };
+        private static readonly string[] AtlasExtensions = { ".png", ".jpg", ".jpeg", ".tga" };
+        private const long MaxAssetBytes = 300L * 1024 * 1024;
+        private const int MaxValue = 65536, MaxText = 2000, MaxDepth = 16, MaxXpath = 1000;
+        /// <summary>Localization.csv columns → Day8 Text languages.</summary>
+        private static readonly Dictionary<string, string> Languages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["english"] = "en", ["german"] = "de", ["spanish"] = "es", ["french"] = "fr", ["italian"] = "it", ["japanese"] = "ja",
+            ["koreana"] = "ko", ["polish"] = "pl", ["brazilian"] = "pt", ["russian"] = "ru", ["turkish"] = "tr", ["schinese"] = "zh",
+            ["tchinese"] = "zh-tw", ["dutch"] = "nl",
+        };
+        private static readonly string[] CsvMeta = { "key", "file", "type", "usedinmainmenu", "notranslate", "keeploaded", "context / alternate text" };
+        private static readonly Regex ModNameRx = new Regex("^[0-9a-zA-Z_\\-]+$");
+        private static readonly Regex TagRx = new Regex(@"^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$");
+        private static readonly Regex KeyRx = new Regex(@"^[A-Za-z][A-Za-z0-9_.:\-]{0,99}$");
+        private static readonly Regex AttrXpathRx = new Regex(@"/@([A-Za-z_][A-Za-z0-9_.\-]*)$");
+        /// <summary>"Some.Class, SomeAssembly": a class from compiled code.</summary>
+        private static readonly Regex CodeClassRx = new Regex(@"^\s*([A-Za-z_][A-Za-z0-9_.+]*)\s*,\s*([A-Za-z_][A-Za-z0-9_.\-]*)\s*$");
+        private static readonly string[] GameAssemblies = { "Assembly-CSharp", "Assembly-CSharp-firstpass", "UnityEngine", "UnityEngine.CoreModule", "mscorlib", "System" };
+
+        /// <summary>The resource name: the mod's own name (its ModInfo.xml Name), so @modfolder(Name): and mod checks keep finding it.</summary>
+        public static string ResourceName(ScannedMod m)
+        {
+            var n = m?.Name ?? m?.Folder ?? "mod";
+            if (!ModNameRx.IsMatch(n)) n = new string(n.Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-' ? c : '_').ToArray());
+            if (n.Length > 100) n = n.Substring(0, 100);
+            return n.Trim('_').Length == 0 ? "mod" : n;
+        }
+
+        /// <summary>Converts one mod. Nothing is written when the report has problems (or with CheckOnly).</summary>
+        public static ConvertReport Convert(ScannedMod mod, ConvertOptions o)
+        {
+            var r = new ConvertReport { ModName = mod.Name, ModVersion = mod.Version, Mode = o.Mode, ResourceName = ResourceName(mod) };
+            if (r.ResourceName != mod.Name) r.Notes.Add($"The resource is called `{r.ResourceName}`: `{mod.Name}` has characters a resource name cannot have; `@modfolder({mod.Name}):` paths in other mods will not find it.");
+            if (r.ResourceName.StartsWith("d8-", StringComparison.OrdinalIgnoreCase) || r.ResourceName.StartsWith("orp-", StringComparison.OrdinalIgnoreCase))
+                r.Notes.Add("The names d8-… and orp-… are reserved for Day8 and Outpost Roleplay; this resource keeps the mod's name anyway.");
+            switch (mod.Kind)
+            {
+                case ModKind.Code:
+                    r.Problems.Add($"The mod contains code ({string.Join(", ", mod.CodeFiles.Take(5))}{(mod.CodeFiles.Count > 5 ? ", …" : "")}). Day8 never runs DLL mods, so it cannot be converted.");
+                    return r;
+                case ModKind.Day8: r.Problems.Add("This is already a Day8 resource: add it as it is."); return r;
+                case ModKind.Game: r.Problems.Add("This is the game's own or Day8's own mod: Day8 brings it by itself."); return r;
+                case ModKind.Empty: r.Problems.Add("Nothing in this folder that the game would load (no Config, Localization, UIAtlases or Resources)."); return r;
+            }
+            if (!string.IsNullOrEmpty(mod.Problem)) r.Notes.Add(mod.Problem);
+            if (string.IsNullOrEmpty(o.OutDir) && !o.CheckOnly) { r.Problems.Add("No output folder given."); return r; }
+            r.Target = o.OutDir == null ? null : Path.Combine(o.OutDir, r.ResourceName);
+
+            ScanXmlForWarnings(mod, r);
+            var plan = o.Mode == ConvertMode.Lua ? PlanLua(mod, o, r) : PlanLegacy(mod, o, r);
+            if (!r.Ok || o.CheckOnly) return r;
+
+            // Write: into a fresh folder next to the target, then swap, so a failed write never leaves half a resource.
+            if (Directory.Exists(r.Target) || File.Exists(r.Target))
+            {
+                if (!IsOwnConversion(r.Target)) { r.Problems.Add($"{r.Target} already exists and was not made by the converter; not touching it."); return r; }
+                if (!o.Overwrite) { r.Problems.Add($"{r.ResourceName} was converted before ({r.Target}); convert again to replace it."); return r; }
+            }
+            var tmp = r.Target + ".converting";
+            try
+            {
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Directory.CreateDirectory(tmp);
+                foreach (var (rel, src) in plan.Copies)
+                {
+                    var dst = Path.Combine(tmp, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    File.Copy(src, dst, false);
+                }
+                foreach (var (rel, text) in plan.Texts)
+                {
+                    var dst = Path.Combine(tmp, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    File.WriteAllText(dst, text, new UTF8Encoding(false));
+                }
+                File.WriteAllText(Path.Combine(tmp, ReportFile), r.Markdown(), new UTF8Encoding(false));
+                if (Directory.Exists(r.Target)) Directory.Delete(r.Target, true);
+                Directory.Move(tmp, r.Target);
+                r.Written = true;
+            }
+            catch (Exception e)
+            {
+                r.Problems.Add("Writing failed: " + e.Message);
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+            return r;
+        }
+
+        /// <summary>True when the folder holds a resource.lua that this converter wrote.</summary>
+        public static bool IsOwnConversion(string dir)
+        {
+            var f = Path.Combine(dir, "resource.lua");
+            return File.Exists(f) && File.ReadAllText(f).Contains("\n" + MarkerKey + " ");
+        }
+
+        private sealed class Plan
+        {
+            /// <summary>Relative path in the resource → source file.</summary>
+            public readonly List<(string rel, string src)> Copies = new List<(string, string)>();
+            /// <summary>Relative path in the resource → generated text.</summary>
+            public readonly List<(string rel, string text)> Texts = new List<(string, string)>();
+        }
+
+        // ------------------------------------------------------------------ Legacy XML
+
+        private static Plan PlanLegacy(ScannedMod mod, ConvertOptions o, ConvertReport r)
+        {
+            var plan = new Plan();
+            foreach (var f in Directory.GetFiles(mod.Dir, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+            {
+                var rel = ModScanner.Rel(mod.Dir, f);
+                if (rel.Equals("ModInfo.xml", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Path.GetExtension(f).Equals(".pdb", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(f).Equals(".mdb", StringComparison.OrdinalIgnoreCase)) continue;
+                // Top-level files (readme, licence) stay next to resource.lua: the game never loads them, players never download them.
+                plan.Copies.Add((rel.Contains('/') ? "game/" + rel : rel, f));
+            }
+            if (plan.Copies.Any(c => c.rel.Equals("resource.lua", StringComparison.OrdinalIgnoreCase) || c.rel.Equals(ReportFile, StringComparison.OrdinalIgnoreCase)))
+            { r.Problems.Add("The mod has a top-level resource.lua or " + ReportFile + "; convert it by hand."); return plan; }
+            r.Files = plan.Copies.Count;
+            if (mod.OtherFolders.Count > 0) r.Notes.Add($"Also copied: {string.Join(", ", mod.OtherFolders.Select(d => d + "/"))} (players download all of game/).");
+            plan.Texts.Add(("resource.lua", ResourceLua(mod, r, o, legacy: true)));
+            return plan;
+        }
+
+        // ------------------------------------------------------------------ Lua
+
+        private static Plan PlanLua(ScannedMod mod, ConvertOptions o, ConvertReport r)
+        {
+            var plan = new Plan();
+            var assets = new StringBuilder();
+            void AssetLine(string src, string dest) { assets.Append("Asset(").Append(Lua.Str(src)).Append(", ").Append(Lua.Str(dest)).Append(")\n"); r.Assets++; }
+
+            // Folders the game itself reads from a mod (PathAbstractions: Prefabs, Worlds, Stamps) have no Lua form yet; folders
+            // the XML points into with @modfolder: hold assets Asset() can only place under Resources/. Anything else (read-me
+            // folders, screenshots, sources) the game never loaded.
+            var used = ModfolderPaths(mod);
+            foreach (var other in mod.OtherFolders)
+            {
+                if (GameFolders.Contains(other, StringComparer.OrdinalIgnoreCase))
+                    r.Problems.Add($"`{other}/`: the game loads {other.ToLowerInvariant()} from mods, and the Lua content API has no place for them yet. Use Legacy XML.");
+                else if (used.Any(u => u.StartsWith(other + "/", StringComparison.OrdinalIgnoreCase)))
+                    r.Problems.Add($"`{other}/`: the XML uses files from it (@modfolder:{other}/...), and Asset() only places files under Resources/. Use Legacy XML.");
+                else r.Notes.Add($"`{other}/` left out: the game never loads it (it stays in the original mod).");
+            }
+            foreach (var f in Directory.GetFiles(mod.Dir, "*", SearchOption.TopDirectoryOnly).OrderBy(x => x, StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(f);
+                if (name.Equals("ModInfo.xml", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.Equals("resource.lua", StringComparison.OrdinalIgnoreCase) || name.Equals(ReportFile, StringComparison.OrdinalIgnoreCase)) { r.Problems.Add($"The mod has a top-level {name}; convert it by hand."); continue; }
+                plan.Copies.Add((name, f));
+                r.Notes.Add($"`{name}` is kept next to resource.lua (the game never loaded it).");
+            }
+
+            // Config: one content script per patch file, texts from Localization.csv.
+            var cfg = Path.Combine(mod.Dir, "Config");
+            if (Directory.Exists(cfg))
+            {
+                foreach (var f in Directory.GetFiles(cfg, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    var rel = ModScanner.Rel(cfg, f);
+                    var name = Path.GetFileName(f);
+                    if (name.Equals("Localization.csv", StringComparison.OrdinalIgnoreCase) && !rel.Contains('/'))
+                    {
+                        var lua = Localization(f, r);
+                        if (lua != null) plan.Texts.Add(("content/texts.lua", lua));
+                        continue;
+                    }
+                    if (name.StartsWith("Localization", StringComparison.OrdinalIgnoreCase)) { r.Problems.Add($"Config/{rel}: only Config/Localization.csv can be converted."); continue; }
+                    if (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) { r.Notes.Add($"Config/{rel} left out: the game does not read it."); continue; }
+                    var file = rel.ToLowerInvariant();
+                    var xui = rel.StartsWith("XUi", StringComparison.OrdinalIgnoreCase) && rel.Contains('/');
+                    if (!xui && (rel.Contains('/') || !GameReads(file, o.GameConfigDir)))
+                    {
+                        r.Notes.Add($"Config/{rel} left out: the game has no config file of that name, so it never read it (an optional file to rename?).");
+                        continue;
+                    }
+                    if (xui || !PatchFiles.Contains(file))
+                    {
+                        r.Problems.Add($"Config/{rel}: the Lua content API cannot patch this file yet ({(xui ? "XUi windows, controls and styles" : "PatchXml does not take " + file)}). Use Legacy XML.");
+                        continue;
+                    }
+                    var script = PatchFile(f, file, "Config/" + rel, r);
+                    if (script != null) plan.Texts.Add(("content/" + Path.GetFileNameWithoutExtension(file) + ".lua", script));
+                }
+            }
+
+            // Asset bundles and other files the XML points at with #@modfolder:. They go to the same place in the generated
+            // modlet, so the XML's own paths keep working.
+            var res = Path.Combine(mod.Dir, "Resources");
+            if (Directory.Exists(res))
+                foreach (var f in Directory.GetFiles(res, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    var rel = "Resources/" + ModScanner.Rel(res, f);
+                    var ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext == ".manifest") { r.Notes.Add($"{rel} left out (a Unity build file the game does not read)."); continue; }
+                    if (!AssetExtensions.Contains(ext)) { r.Problems.Add($"{rel}: Asset() cannot copy {(ext.Length == 0 ? "files without an extension" : ext + " files")} ({string.Join(" ", AssetExtensions)}). Use Legacy XML."); continue; }
+                    if (new FileInfo(f).Length > MaxAssetBytes) { r.Problems.Add($"{rel} is larger than {MaxAssetBytes >> 20} MB, the most Asset() copies. Use Legacy XML."); continue; }
+                    plan.Copies.Add((rel, f));
+                    AssetLine(rel, rel);
+                }
+
+            // UI atlases: the images move to icons/ (a content_scripts resource has no UIAtlases folder) and Asset puts them
+            // back into the generated modlet's atlas under the same name.
+            var atl = Path.Combine(mod.Dir, "UIAtlases");
+            if (Directory.Exists(atl))
+                foreach (var f in Directory.GetFiles(atl, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                {
+                    var rel = ModScanner.Rel(atl, f);
+                    var parts = rel.Split('/');
+                    var ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (parts.Length != 2) { r.Problems.Add($"UIAtlases/{rel}: an atlas image must sit straight in UIAtlases/<Atlas>/. Use Legacy XML."); continue; }
+                    if (!AtlasExtensions.Contains(ext)) { r.Notes.Add($"UIAtlases/{rel} left out (not an image)."); continue; }
+                    if (parts[1].Length > 100) { r.Problems.Add($"UIAtlases/{rel}: the file name is too long for Asset()."); continue; }
+                    var src = "icons/" + rel;
+                    plan.Copies.Add((src, f));
+                    AssetLine(src, "UIAtlases/" + rel);
+                }
+            if (assets.Length > 0) plan.Texts.Add(("content/assets.lua", assets.ToString()));
+            if (plan.Texts.All(t => !t.rel.StartsWith("content/"))) r.Problems.Add("Nothing to convert: no patches, texts or assets.");
+            plan.Texts.Add(("resource.lua", ResourceLua(mod, r, o, legacy: false)));
+            return plan;
+        }
+
+        /// <summary>Folders the game loads from every mod by itself (PathAbstractions), besides Config and UIAtlases.</summary>
+        private static readonly string[] GameFolders = { "Prefabs", "Worlds", "Stamps" };
+
+        /// <summary>Paths the mod's XML points at in its own folder (#@modfolder:Resources/x.unity3d?y → Resources/x.unity3d).</summary>
+        private static List<string> ModfolderPaths(ScannedMod mod)
+        {
+            var list = new List<string>();
+            var cfg = Path.Combine(mod.Dir, "Config");
+            if (!Directory.Exists(cfg)) return list;
+            foreach (var f in Directory.GetFiles(cfg, "*.xml", SearchOption.AllDirectories))
+            {
+                string text;
+                try { text = File.ReadAllText(f); } catch { continue; }
+                foreach (Match m in Regex.Matches(text, @"@modfolder:/*([^?""'<>\s]+)")) list.Add(m.Groups[1].Value.Replace('\\', '/'));
+            }
+            return list;
+        }
+
+        /// <summary>True when the game has a config file of that name (its own Data/Config, or the 3.5 list).</summary>
+        private static bool GameReads(string file, string gameConfigDir)
+        {
+            if (!string.IsNullOrEmpty(gameConfigDir) && Directory.Exists(gameConfigDir))
+                return Directory.GetFiles(gameConfigDir, "*.xml").Any(f => Path.GetFileName(f).Equals(file, StringComparison.OrdinalIgnoreCase));
+            return GameConfigFiles.Contains(file.ToLowerInvariant());
+        }
+
+        /// <summary>One modlet patch file → PatchXml calls in the same order. Null (with problems) when any part cannot be expressed.</summary>
+        private static string PatchFile(string path, string file, string shown, ConvertReport r)
+        {
+            XDocument doc;
+            try { doc = XDocument.Load(path, LoadOptions.SetLineInfo); }
+            catch (Exception e) { r.Problems.Add($"{shown} is not valid XML ({e.Message}). The game would refuse it too."); return null; }
+            var root = doc.Root;
+            if (root == null) { r.Notes.Add($"{shown} is empty."); return null; }
+            var sb = new StringBuilder();
+            var before = r.Problems.Count;
+            foreach (var node in root.Nodes())
+            {
+                if (node is XComment c)
+                {
+                    foreach (var line in c.Value.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0)) sb.Append("-- ").Append(line.Replace("--", "- -")).Append('\n');
+                    continue;
+                }
+                if (node is XText t)
+                {
+                    if (!string.IsNullOrWhiteSpace(t.Value)) r.Problems.Add($"{shown}: loose text in the file ('{Short(t.Value)}').");
+                    continue;
+                }
+                if (!(node is XElement op)) continue;
+                var at = $"{shown} line {((IXmlLineInfo)op).LineNumber}";
+                var tag = op.Name.LocalName;
+                if (!PatchOps.Contains(tag))
+                {
+                    r.Problems.Add(tag switch
+                    {
+                        "csv" => $"{at}: <csv> patches have no Lua form yet. Use Legacy XML.",
+                        "conditional" => $"{at}: <conditional> blocks (checks for other mods) have no Lua form. Use Legacy XML.",
+                        "include" => $"{at}: <include> has no Lua form. Use Legacy XML.",
+                        _ => $"{at}: <{tag}> is not a patch operation the converter knows.",
+                    });
+                    continue;
+                }
+                var xpath = (string)op.Attribute("xpath");
+                if (string.IsNullOrWhiteSpace(xpath)) { r.Problems.Add($"{at}: <{tag}> without an xpath."); continue; }
+                xpath = xpath.Trim();
+                if (!xpath.StartsWith("/")) { r.Problems.Add($"{at}: the xpath '{Short(xpath)}' does not start with /."); continue; }
+                if (xpath.Length > MaxXpath) { r.Problems.Add($"{at}: the xpath is longer than {MaxXpath} characters."); continue; }
+                var call = PatchCall(file, tag, xpath, op, at, r);
+                if (call == null) continue;
+                sb.Append(call).Append('\n');
+                r.Patches++;
+            }
+            if (r.Problems.Count > before) return null;
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
+        private static string PatchCall(string file, string tag, string xpath, XElement op, string at, ConvertReport r)
+        {
+            var head = $"PatchXml({Lua.Str(file)}, {Lua.Str(tag)}, {Lua.Str(xpath)}";
+            var onAttribute = AttrXpathRx.IsMatch(xpath);
+            var elements = op.Elements().ToList();
+            var text = string.Concat(op.Nodes().OfType<XText>().Select(t => t.Value));
+            switch (tag)
+            {
+                case "remove":
+                    return head + ")";
+                case "removeattribute":
+                    // The game removes what the xpath matches (an attribute); PatchXml also wants the attribute's name.
+                    var m = AttrXpathRx.Match(xpath);
+                    if (!m.Success) { r.Problems.Add($"{at}: <removeattribute> whose xpath does not end in /@name."); return null; }
+                    return head + ", " + Lua.Str(m.Groups[1].Value) + ")";
+                case "setattribute":
+                    var name = (string)op.Attribute("name");
+                    if (name == null || !TagRx.IsMatch(name)) { r.Problems.Add($"{at}: <setattribute> without a usable name."); return null; }
+                    if (elements.Count > 0) { r.Problems.Add($"{at}: <setattribute> with elements inside."); return null; }
+                    return head + ", { name = " + Lua.Str(name) + ", value = " + Lua.Str(Checked(text.Trim(), at, r)) + " })";
+                case "set":
+                    if (elements.Count == 0) return head + ", " + Lua.Str(Checked(text.Trim(), at, r)) + ")";
+                    if (!string.IsNullOrWhiteSpace(text)) { r.Problems.Add($"{at}: <set> with both text and elements."); return null; }
+                    break;
+                default:   // append, prepend, insertBefore, insertAfter
+                    if (elements.Count == 0)
+                    {
+                        if ((tag == "append" || tag == "prepend") && onAttribute) return head + ", " + Lua.Str(Checked(text.Trim(), at, r)) + ")";
+                        r.Notes.Add($"{at}: <{tag}> without elements does nothing; left out.");
+                        return null;
+                    }
+                    break;
+            }
+            var sb = new StringBuilder(head).Append(", {\n");
+            foreach (var e in elements)
+            {
+                if (!Element(e, 1, at, r, sb)) return null;
+                sb.Append(",\n");
+            }
+            return sb.Append("})").ToString();
+        }
+
+        /// <summary>{ 'tag', attr = 'value', { 'child', ... }, 'text' }: the element form PatchXml takes.</summary>
+        private static bool Element(XElement e, int depth, string at, ConvertReport r, StringBuilder sb)
+        {
+            if (depth > MaxDepth) { r.Problems.Add($"{at}: elements nested deeper than {MaxDepth}."); return false; }
+            var tag = e.Name.LocalName;
+            if (e.Name.Namespace != XNamespace.None || !TagRx.IsMatch(tag)) { r.Problems.Add($"{at}: the element name <{e.Name}> cannot be written in Lua."); return false; }
+            var pad = new string('\t', depth);
+            sb.Append(pad).Append("{ ").Append(Lua.Str(tag));
+            foreach (var a in e.Attributes())
+            {
+                if (a.IsNamespaceDeclaration) continue;
+                if (a.Name.Namespace != XNamespace.None || !TagRx.IsMatch(a.Name.LocalName)) { r.Problems.Add($"{at}: the attribute {a.Name} on <{tag}> cannot be written in Lua."); return false; }
+                sb.Append(", ").Append(Lua.Key(a.Name.LocalName)).Append(" = ").Append(Lua.Str(Checked(a.Value, at, r)));
+            }
+            var kids = e.Nodes().Where(n => n is XElement || (n is XText t && !string.IsNullOrWhiteSpace(t.Value))).ToList();
+            if (kids.Count == 0) { sb.Append(" }"); return true; }
+            if (kids.Count == 1 && kids[0] is XText only) { sb.Append(", ").Append(Lua.Str(Checked(only.Value.Trim(), at, r))).Append(" }"); return true; }
+            sb.Append(",\n");
+            foreach (var k in kids)
+            {
+                if (k is XElement ce) { if (!Element(ce, depth + 1, at, r, sb)) return false; }
+                else sb.Append(pad).Append('\t').Append(Lua.Str(Checked(((XText)k).Value.Trim(), at, r)));
+                sb.Append(",\n");
+            }
+            sb.Append(pad).Append('}');
+            return true;
+        }
+
+        private static string Checked(string v, string at, ConvertReport r)
+        {
+            if (v.Length > MaxValue) r.Problems.Add($"{at}: a value longer than {MaxValue} characters.");
+            return v;
+        }
+
+        /// <summary>Config/Localization.csv → Text(key, { en = ..., de = ... }).</summary>
+        private static string Localization(string path, ConvertReport r)
+        {
+            List<List<string>> rows;
+            try { rows = Csv.Parse(File.ReadAllText(path)); }
+            catch (Exception e) { r.Problems.Add("Config/Localization.csv cannot be read: " + e.Message); return null; }
+            if (rows.Count == 0) return null;
+            var header = rows[0].Select(h => h.Trim()).ToList();
+            var keyCol = header.FindIndex(h => h.Equals("Key", StringComparison.OrdinalIgnoreCase));
+            if (keyCol < 0) { r.Problems.Add("Config/Localization.csv has no Key column."); return null; }
+            var langs = new List<(int col, string code)>();
+            for (int i = 0; i < header.Count; i++)
+            {
+                if (Languages.TryGetValue(header[i], out var code)) langs.Add((i, code));
+                else if (!CsvMeta.Contains(header[i].ToLowerInvariant()) && header[i].Length > 0)
+                    r.Notes.Add($"Localization.csv: the column '{header[i]}' has no Day8 language and is left out.");
+            }
+            if (!langs.Any(l => l.code == "en")) { r.Problems.Add("Config/Localization.csv has no english column."); return null; }
+            int Col(string n) => header.FindIndex(h => h.Equals(n, StringComparison.OrdinalIgnoreCase));
+            var mainMenu = Col("UsedInMainMenu");
+            var texts = new Dictionary<string, List<(string code, string text)>>(StringComparer.Ordinal);
+            var order = new List<string>();
+            var flagged = new List<string>();
+            for (int i = 1; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                string Cell(int c) => c >= 0 && c < row.Count ? row[c] : "";
+                var key = Cell(keyCol).Trim();
+                if (key.Length == 0) continue;
+                if (!KeyRx.IsMatch(key)) { r.Problems.Add($"Localization.csv line {i + 1}: the key '{Short(key)}' is not a name Text() takes (a letter, then letters, digits, _ . : -). Use Legacy XML."); continue; }
+                var values = langs.Select(l => (l.code, text: Cell(l.col))).Where(v => v.text.Length > 0).ToList();
+                if (!values.Any(v => v.code == "en")) { r.Notes.Add($"Localization.csv: '{key}' has no English text and is left out (the game would show the key)."); continue; }
+                foreach (var v in values) if (v.text.Length > MaxText) r.Problems.Add($"Localization.csv: the {v.code} text of '{key}' is longer than {MaxText} characters. Use Legacy XML.");
+                if (mainMenu >= 0 && Cell(mainMenu).Trim().Length > 0) flagged.Add(key);
+                if (texts.ContainsKey(key)) r.Notes.Add($"Localization.csv: '{key}' is there twice; the last one is used.");
+                else order.Add(key);
+                texts[key] = values;
+            }
+            if (flagged.Count > 0) r.Notes.Add($"Localization.csv: {flagged.Count} key(s) are marked UsedInMainMenu ({string.Join(", ", flagged.Take(5))}); Text() has no such flag, so they may show as keys in the main menu.");
+            var sb = new StringBuilder();
+            foreach (var key in order)
+            {
+                var v = texts[key];
+                sb.Append("Text(").Append(Lua.Str(key)).Append(", { ");
+                sb.Append(string.Join(", ", v.Select(x => Lua.Key(x.code) + " = " + Lua.Str(x.text))));
+                sb.Append(" })\n");
+                r.Texts++;
+            }
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
+        // ------------------------------------------------------------------ both
+
+        /// <summary>Warnings that hold for both ways: XML that refers to compiled code or to other mods.</summary>
+        private static void ScanXmlForWarnings(ScannedMod mod, ConvertReport r)
+        {
+            var cfg = Path.Combine(mod.Dir, "Config");
+            if (!Directory.Exists(cfg)) return;
+            var code = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            var refs = new SortedSet<string>(StringComparer.Ordinal);
+            var modChecks = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var f in Directory.GetFiles(cfg, "*.xml", SearchOption.AllDirectories))
+            {
+                string text;
+                try { text = File.ReadAllText(f); } catch { continue; }
+                foreach (Match m in Regex.Matches(text, @"@modfolder\(([^)]+)\):")) refs.Add(m.Groups[1].Value);
+                foreach (Match m in Regex.Matches(text, @"mod_loaded\(\s*'([^']+)'\s*\)")) modChecks.Add(m.Groups[1].Value);
+                XDocument doc;
+                try { doc = XDocument.Parse(text); } catch { continue; }
+                foreach (var a in doc.Descendants().Attributes())
+                {
+                    var m = CodeClassRx.Match(a.Value);
+                    if (!m.Success) continue;
+                    var asm = m.Groups[2].Value;
+                    if (GameAssemblies.Contains(asm, StringComparer.OrdinalIgnoreCase)) continue;
+                    // Only where the game takes a class name: Class properties, actions and requirements.
+                    var el = a.Parent;
+                    var isClass = (a.Name.LocalName == "value" && (string)el.Attribute("name") == "Class") || a.Name.LocalName == "class"
+                                  || (el.Name.LocalName == "triggered_effect" && a.Name.LocalName == "action")
+                                  || (el.Name.LocalName == "requirement" && a.Name.LocalName == "name");
+                    if (!isClass) continue;
+                    if (!code.TryGetValue(asm, out var set)) code[asm] = set = new SortedSet<string>(StringComparer.Ordinal);
+                    set.Add(m.Groups[1].Value);
+                }
+            }
+            foreach (var kv in code)
+                r.Warnings.Add($"The XML uses classes from compiled code (`{kv.Key}`: {string.Join(", ", kv.Value.Take(6))}{(kv.Value.Count > 6 ? ", …" : "")}). That code comes from a DLL mod, which Day8 never loads, so those parts fail.");
+            refs.RemoveWhere(x => x.Equals(mod.Name, StringComparison.Ordinal));
+            if (refs.Count > 0) r.Notes.Add($"Uses files of other mods ({string.Join(", ", refs)}): convert and ensure those too, before this one.");
+            if (modChecks.Count > 0) r.Notes.Add($"Checks for other mods ({string.Join(", ", modChecks)}); a converted mod counts under its resource name.");
+        }
+
+        private static string ResourceLua(ScannedMod mod, ConvertReport r, ConvertOptions o, bool legacy)
+        {
+            var sb = new StringBuilder();
+            sb.Append("-- Converted by the Day8 Launcher from the mod '").Append(Lua.Comment(mod.Name)).Append("'")
+              .Append(string.IsNullOrEmpty(mod.Version) ? "" : " " + Lua.Comment(mod.Version)).Append(". See ").Append(ReportFile).Append(".\n");
+            sb.Append("name ").Append(Lua.Str(r.ResourceName)).Append('\n');
+            sb.Append("version ").Append(Lua.Str(string.IsNullOrWhiteSpace(mod.Version) ? "1.0.0" : mod.Version)).Append('\n');
+            if (!string.IsNullOrWhiteSpace(mod.Author)) sb.Append("author ").Append(Lua.Str(mod.Author)).Append('\n');
+            var desc = string.IsNullOrWhiteSpace(mod.Description) ? mod.Title : mod.Description;
+            if (!string.IsNullOrWhiteSpace(desc)) sb.Append("description ").Append(Lua.Str(desc)).Append('\n');
+            if (!string.IsNullOrWhiteSpace(o.GameVersion)) sb.Append("game_version ").Append(Lua.Str(o.GameVersion)).Append('\n');
+            if (legacy) sb.Append("legacy 'xml'\n");
+            else sb.Append("content_scripts { 'content/*.lua' }\n");
+            if (!string.IsNullOrWhiteSpace(mod.Website)) sb.Append("website ").Append(Lua.Str(mod.Website)).Append('\n');
+            sb.Append(MarkerKey).Append(' ').Append(Lua.Str((mod.Name + " " + (mod.Version ?? "")).Trim())).Append('\n');
+            return sb.ToString();
+        }
+
+        private static string Short(string s)
+        {
+            s = (s ?? "").Trim().Replace('\n', ' ').Replace('\r', ' ');
+            return s.Length > 60 ? s.Substring(0, 57) + "..." : s;
+        }
+    }
+
+    /// <summary>Lua source helpers for generated files.</summary>
+    public static class Lua
+    {
+        private static readonly HashSet<string> Keywords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil", "not", "or",
+            "repeat", "return", "then", "true", "until", "while",
+        };
+        private static readonly Regex Ident = new Regex(@"^[A-Za-z_][A-Za-z0-9_]*$");
+
+        /// <summary>A Lua string literal in single quotes.</summary>
+        public static string Str(string s)
+        {
+            var sb = new StringBuilder("'");
+            foreach (var c in s ?? "")
+            {
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\'': sb.Append("\\'"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20 || c == 0x7f) sb.Append('\\').Append(((int)c).ToString("000", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('\'').ToString();
+        }
+
+        /// <summary>A table key: name = ... when it is a Lua name, ['x-y'] = ... otherwise.</summary>
+        public static string Key(string k) => Ident.IsMatch(k) && !Keywords.Contains(k) ? k : "[" + Str(k) + "]";
+
+        /// <summary>Text safe inside a -- comment line.</summary>
+        public static string Comment(string s) => (s ?? "").Replace('\n', ' ').Replace('\r', ' ');
+    }
+
+    /// <summary>The CSV the game's Localization.csv uses: commas, double quotes around fields with commas, quotes or line breaks.</summary>
+    public static class Csv
+    {
+        public static List<List<string>> Parse(string text)
+        {
+            var rows = new List<List<string>>();
+            var row = new List<string>();
+            var field = new StringBuilder();
+            bool quoted = false, any = false;
+            if (text.Length > 0 && text[0] == '﻿') text = text.Substring(1);
+            for (int i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (quoted)
+                {
+                    if (c == '"')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '"') { field.Append('"'); i++; }
+                        else quoted = false;
+                    }
+                    else field.Append(c);
+                    continue;
+                }
+                switch (c)
+                {
+                    case '"': quoted = true; any = true; break;
+                    case ',': row.Add(field.ToString()); field.Clear(); any = true; break;
+                    case '\r': break;
+                    case '\n':
+                        row.Add(field.ToString()); field.Clear();
+                        if (any || row.Count > 1 || row[0].Length > 0) rows.Add(row);
+                        row = new List<string>(); any = false;
+                        break;
+                    default: field.Append(c); any = true; break;
+                }
+            }
+            if (quoted) throw new FormatException("a quoted field is never closed");
+            if (any || field.Length > 0) { row.Add(field.ToString()); rows.Add(row); }
+            return rows;
+        }
+    }
+}

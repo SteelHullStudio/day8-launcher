@@ -115,6 +115,8 @@ internal static class Program
                 case "selftest-start": return SelfTestStart(args.Skip(1).FirstOrDefault());
                 case "list": return await List(args.Contains("--no-ping"));
                 case "join": return await Join(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), args.Contains("--dry-run"), args.Contains("--force"), args.Contains("--all-mods"));
+                case "mods": return Mods(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
+                case "convert": return Convert(args);
                 default:
                     Console.WriteLine("day8-launcher info               what was found: Steam, 7 Days to Die, Proton\n" +
                                       "day8-launcher update             install the newest launcher  [--channel stable|development]\n" +
@@ -123,7 +125,10 @@ internal static class Program
                                       "day8-launcher list               Day8 servers with ping and players\n" +
                                       "day8-launcher sync <id>          download a server's files without starting the game\n" +
                                       "day8-launcher join <id|ip:port>  start 7 Days to Die (no EAC) and connect  [--dry-run] [--force] [--all-mods] [--verify] [--no-nui]\n" +
-                                      "day8-launcher nui [--download]   the Day8 NUI HTML engine: installed version, size, download");
+                                      "day8-launcher nui [--download]   the Day8 NUI HTML engine: installed version, size, download\n" +
+                                      "day8-launcher mods [folder|zip]  your mods (or those in a folder or zip): Day8 resource, XML mod, or code (DLL, never loaded)\n" +
+                                      "day8-launcher convert <mod|folder|zip> [--lua] [--out <resources dir>] [--check] [--replace]\n" +
+                                      "                                 turn an XML mod into a Day8 resource: Legacy XML (default) or Lua");
                     return cmd == "help" ? 0 : 2;
             }
         }
@@ -330,6 +335,75 @@ internal static class Program
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");
         return r;
+    }
+
+    /// <summary>day8-launcher mods [folder|zip]: what each mod is to Day8.</summary>
+    private static int Mods(string path)
+    {
+        List<ScannedMod> mods;
+        if (path != null) mods = ModScanner.ScanAdded(path);
+        else
+        {
+            var g = LauncherSettings.Load().Detect();
+            mods = ModScanner.PlayerMods(g);
+            Console.WriteLine($"Game Mods:      {(g.GameDir != null ? System.IO.Path.Combine(g.GameDir, "Mods") : "-")}");
+            Console.WriteLine($"User data Mods: {ModScanner.UserDataModsDir(g) ?? "-"}");
+        }
+        if (mods.Count == 0) { Console.WriteLine("No mods found."); return 0; }
+        Console.WriteLine($"{"MOD",-34}{"KIND",-10}{"FROM",-10}DETAILS");
+        foreach (var m in mods)
+        {
+            var details = m.Kind switch
+            {
+                ModKind.Code => "code: " + string.Join(", ", m.CodeFiles.Take(3)) + (m.CodeFiles.Count > 3 ? $" (+{m.CodeFiles.Count - 3})" : "") + "; never loaded with Day8",
+                ModKind.Xml => $"{m.ConfigXml} XML, {(m.Localization ? "localization, " : "")}{m.AtlasImages} icons, {m.Bundles} bundles" + (m.OtherFolders.Count > 0 ? ", " + string.Join(", ", m.OtherFolders) : "") + "; can be converted",
+                ModKind.Day8 => "a Day8 resource",
+                ModKind.Game => "the game's or Day8's own",
+                _ => m.Problem ?? "nothing the game loads",
+            };
+            Console.WriteLine($"{Trim(m.Name, 33),-34}{m.Kind.ToString().ToLowerInvariant(),-10}{m.Source,-10}{details}");
+        }
+        return 0;
+    }
+
+    /// <summary>day8-launcher convert &lt;mod|folder|zip&gt; [--lua] [--out dir] [--check] [--replace]</summary>
+    private static int Convert(string[] args)
+    {
+        string Opt(string n) => args.SkipWhile(a => a != n).Skip(1).FirstOrDefault();
+        var outDir = Opt("--out");
+        var target = args.Skip(1).Where((a, i) => !a.StartsWith("--") && args.Skip(1).ElementAtOrDefault(i - 1) != "--out").FirstOrDefault();
+        if (target == null) throw new Exception("which mod? give a folder, a zip, or the name of a mod in your Mods folder ('day8-launcher mods' lists them)");
+        var g = LauncherSettings.Load().Detect();
+        List<ScannedMod> mods;
+        if (System.IO.Directory.Exists(target) || System.IO.File.Exists(target)) mods = ModScanner.ScanAdded(target);
+        else
+        {
+            var m = ModScanner.PlayerMods(g).FirstOrDefault(x => string.Equals(x.Name, target, StringComparison.OrdinalIgnoreCase) || string.Equals(x.Folder, target, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new Exception($"no mod '{target}' in your Mods folders ('day8-launcher mods' lists them)");
+            mods = new List<ScannedMod> { m };
+        }
+        if (mods.Count == 0) throw new Exception("no mods found there (a mod folder has a ModInfo.xml)");
+        var o = new ConvertOptions
+        {
+            Mode = args.Contains("--lua") ? ConvertMode.Lua : ConvertMode.LegacyXml,
+            OutDir = outDir ?? LocalServer.LegacyResourcesDir(),
+            GameVersion = GameVersion.MajorMinor(g),
+            Overwrite = args.Contains("--replace"),
+            CheckOnly = args.Contains("--check"),
+            GameConfigDir = g.GameDir != null ? System.IO.Path.Combine(g.GameDir, "Data", "Config") : null,
+        };
+        var failed = 0;
+        foreach (var m in mods)
+        {
+            var r = LegacyConverter.Convert(m, o);
+            Console.WriteLine(r.Summary());
+            foreach (var p in r.Problems) Console.WriteLine("  problem: " + p);
+            foreach (var w in r.Warnings) Console.WriteLine("  warning: " + w);
+            foreach (var n in r.Notes) Console.WriteLine("  note:    " + n);
+            if (r.Written) Console.WriteLine("  written: " + r.Target);
+            if (!r.Ok) failed++;
+        }
+        return failed == 0 ? 0 : 3;
     }
 
     private static string Trim(string s, int n) => string.IsNullOrEmpty(s) ? "" : s.Length <= n ? s : s.Substring(0, n - 1) + "…";
