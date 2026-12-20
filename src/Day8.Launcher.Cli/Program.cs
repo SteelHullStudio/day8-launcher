@@ -116,6 +116,7 @@ internal static class Program
                 case "list": return await List(args.Contains("--no-ping"));
                 case "join": return await Join(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), args.Contains("--dry-run"), args.Contains("--force"), args.Contains("--all-mods"));
                 case "mods": return Mods(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
+                case "solo": return await Solo(args);
                 case "convert": return Convert(args);
                 default:
                     Console.WriteLine("day8-launcher info               what was found: Steam, 7 Days to Die, Proton\n" +
@@ -124,10 +125,13 @@ internal static class Program
                                       "day8-launcher switch <branch>    switch 7 Days to Die to a Steam branch (closes Steam)  [--yes]\n" +
                                       "day8-launcher list               Day8 servers with ping and players\n" +
                                       "day8-launcher sync <id>          download a server's files without starting the game\n" +
-                                      "day8-launcher join <id|ip:port>  start 7 Days to Die (no EAC) and connect  [--dry-run] [--force] [--all-mods] [--verify] [--no-nui]\n" +
+                                      "day8-launcher join <id|ip:port>  start 7 Days to Die (no EAC) and connect  [--dry-run] [--force] [--all-mods] [--verify] [--no-nui] [--without-code-mods]\n" +
                                       "day8-launcher nui [--download]   the Day8 NUI HTML engine: installed version, size, download\n" +
                                       "day8-launcher mods [folder|zip]  your mods (or those in a folder or zip): Day8 resource, XML mod, or code (DLL, never loaded)\n" +
                                       "day8-launcher convert <mod|folder|zip> [--lua] [--out <resources dir>] [--check] [--replace]\n" +
+                                      "day8-launcher solo [--name <game>] [--world <world>|RWG] [--server-only] [--dry-run]\n" +
+                                      "                                 singleplayer: a Day8 server on this PC, then the game joins it\n" +
+                                      "day8-launcher solo status|stop|worlds\n" +
                                       "                                 turn an XML mod into a Day8 resource: Legacy XML (default) or Lua");
                     return cmd == "help" ? 0 : 2;
             }
@@ -184,17 +188,30 @@ internal static class Program
             }
         }
         SyncResult content = new SyncResult();
-        if (!allMods && Day8Profile.Supported && g.GameExe != null)
+        var profileArgs = new List<string>();
+        if (Day8Profile.Supported && g.GameExe != null)
         {
+            // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
             var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, server?.Day8Version, server?.Channel);
             content = server == null || dryRun ? new SyncResult() : await SyncWithConsole(server);
-            g = Day8Profile.Prepare(g, coreDir, content.ModDirs, out var active);
-            Console.WriteLine($"Day8 mod profile: {string.Join(", ", active)} (Day8Core {ver}); your own mods stay off. Use --all-mods to load them.");
+            var modDirs = new List<string>(content.ModDirs);
+            if (allMods && g.GameDir != null)
+                modDirs.AddRange(ModScanner.ScanModsFolder(System.IO.Path.Combine(g.GameDir, "Mods"), "game").Where(m => m.Kind == ModKind.Xml || m.Kind == ModKind.Code).Select(m => m.Dir));
+            var code = new List<CodeMod>(content.CodeMods);
+            code.AddRange(CodeModGuard.Check(modDirs, ModScanner.UserDataModsDir(g)));
+            if (code.Count > 0)
+            {
+                if (!AskCodeMods(code)) { Console.WriteLine("Stopped: nothing was started."); return 4; }
+                modDirs = modDirs.Where(d => !code.Any(c => c.Dir != null && System.IO.Path.GetFullPath(c.Dir) == System.IO.Path.GetFullPath(d))).ToList();
+                if (code.Any(c => c.InUserData)) profileArgs.AddRange(LocalServer.ProfileArguments());
+            }
+            g = Day8Profile.Prepare(g, coreDir, modDirs, out var active);
+            Console.WriteLine($"Day8 mod profile: {string.Join(", ", active)} (Day8Core {ver})" + (allMods ? "; your own XML mods are on." : "; your own mods stay off. Use --all-mods to load your XML mods."));
         }
         var shots = Environment.GetCommandLineArgs().Contains("--shots");
         if (Environment.GetCommandLineArgs().Contains("--vanilla")) Environment.SetEnvironmentVariable("DAY8_VANILLA_FLOW", "1");
         var loadscreen = content.Loadscreen ?? GameStarter.FindLoadscreen(content.ResourceDirs);
-        var extra = (server?.UiArgs() ?? new List<string>()).Concat(content.GameArgs()).ToList();
+        var extra = (server?.UiArgs() ?? new List<string>()).Concat(content.GameArgs()).Concat(profileArgs).ToList();
         if (!dryRun)   // Day8 NUI is part of Day8: always
         {
             var nui = await EnsureNuiWithConsole(Environment.GetCommandLineArgs().Contains("--no-nui"));
@@ -335,6 +352,105 @@ internal static class Program
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");
         return r;
+    }
+
+    /// <summary>Day8 never runs DLL mods: list them and ask (or --without-code-mods). True: continue without them.</summary>
+    private static bool AskCodeMods(IList<CodeMod> mods)
+    {
+        Console.WriteLine(CodeModGuard.Describe(mods));
+        if (Environment.GetCommandLineArgs().Contains("--without-code-mods")) { Console.WriteLine("Continuing without them (--without-code-mods)."); return true; }
+        if (Console.IsInputRedirected) { Console.WriteLine("Add --without-code-mods to continue without them."); return false; }
+        Console.Write("Continue without these mods? [y/N] ");
+        return (Console.ReadLine() ?? "").Trim().ToLowerInvariant().StartsWith("y");
+    }
+
+    /// <summary>day8-launcher solo ...: singleplayer through a local Day8 server.</summary>
+    private static async Task<int> Solo(string[] args)
+    {
+        string Opt(string n) => args.SkipWhile(a => a != n).Skip(1).FirstOrDefault();
+        var sub = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--") && args.Skip(1).TakeWhile(x => x != a).LastOrDefault() is not ("--name" or "--world" or "--port" or "--seed" or "--size"));
+        var g = LauncherSettings.Load().Detect();
+        switch (sub)
+        {
+            case "status":
+            {
+                var s = LocalServer.Running();
+                Console.WriteLine(s == null ? "The singleplayer server is not running." : $"Running: {s.Game} ({s.World}), port {s.Port}, content {s.ContentPort}, since {s.Started.ToLocalTime():HH:mm:ss}, Day8Core {s.Day8Core}, log {s.Log}");
+                return s == null ? 1 : 0;
+            }
+            case "stop":
+            {
+                var s = LocalServer.Running();
+                if (s == null) { Console.WriteLine("The singleplayer server is not running."); return 0; }
+                var stopped = await LocalServer.StopAsync(s, TimeSpan.FromSeconds(60), Console.WriteLine);
+                Console.WriteLine(stopped ? "Stopped." : "It did not stop.");
+                return stopped ? 0 : 1;
+            }
+            case "worlds":
+            {
+                Console.WriteLine("Saved games (" + System.IO.Path.Combine(LocalServer.UserDataDir(), "Saves") + "):");
+                foreach (var sv in LocalServer.Saves()) Console.WriteLine($"  {sv.Game,-28} {sv.World,-20} {sv.LastPlayed.ToLocalTime():yyyy-MM-dd HH:mm}");
+                Console.WriteLine("Worlds for a new game: " + string.Join(", ", LocalServer.Worlds(g)) + ", RWG");
+                Console.WriteLine("Resources (" + LocalServer.ResourcesDir() + "): " + string.Join(", ", LocalServer.Resources().Select(r => r.name + (r.on ? "" : " (off)"))));
+                return 0;
+            }
+            case null: break;
+            default: throw new Exception($"unknown: solo {sub} (status, stop, worlds, or options to start)");
+        }
+
+        var o = new LocalServerOptions
+        {
+            GameName = Opt("--name") ?? LocalServer.Saves().FirstOrDefault()?.Game ?? "My Day8 World",
+            World = Opt("--world") ?? LocalServer.Saves().FirstOrDefault(sv => sv.Game == (Opt("--name") ?? sv.Game))?.World ?? "Navezgane",
+            WorldGenSeed = Opt("--seed"), WorldGenSize = Opt("--size"),
+        };
+        if (int.TryParse(Opt("--port"), out var port)) o.Port = port;
+        if (!LocalServer.ValidGameName(o.GameName)) throw new Exception("a game name may have letters, digits, spaces, dots, dashes and underscores");
+        foreach (var p in g.Problems) Console.WriteLine("problem: " + p);
+        if (!g.Ready && !args.Contains("--dry-run")) throw new Exception("not ready to start the game (see problems above)");
+        var old = LocalServer.Running();
+        if (old != null) { Console.WriteLine("A singleplayer server still runs; stopping it first."); await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), Console.WriteLine); }
+        var code = CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.ProfileDir(), "Mods")).Concat(CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.UserDataDir(), "Mods"))).ToList();
+        if (code.Count > 0) { Console.WriteLine(CodeModGuard.Describe(code)); Console.WriteLine("Remove them from the Day8 profile first."); return 4; }
+
+        var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, null, SelfUpdate.NormalizeChannel(LauncherSettings.Load().UpdateChannel));
+        o.Ensure = LocalServer.EnsureList();
+        Console.WriteLine($"Singleplayer: {o.GameName} ({o.World}), Day8Core {ver}, resources: {(o.Ensure.Count == 0 ? "none" : string.Join(", ", o.Ensure))}");
+        if (args.Contains("--dry-run"))
+        {
+            Console.WriteLine("serverconfig.xml values: " + System.Text.RegularExpressions.Regex.Replace(LocalServer.ServerConfigXml(null, o, LocalServer.FirstPort, LocalServer.FirstPort + 9), @"\s+", " "));
+            Console.WriteLine("day8.cfg:\n" + LocalServer.Day8Cfg(o.Ensure));
+            Console.WriteLine("server: 7DaysToDie.exe " + string.Join(" ", LocalServer.ServerArguments("<log>", LocalServer.ConfigPath(), LocalServer.UserDataDir())));
+            Console.WriteLine("game:   " + string.Join(" ", LocalServer.ProfileArguments()));
+            return 0;
+        }
+        var shadow = Day8Profile.Prepare(g, coreDir, new string[0], out _);
+        var state = LocalServer.Start(g, shadow, o, ver);
+        Console.WriteLine($"Server started (pid {state.Pid}, {state.Method}), port {state.Port}, log {state.Log}");
+        var (ok, why) = await LocalServer.WaitReady(state, TimeSpan.FromMinutes(o.World == "RWG" ? 30 : 10), st => Console.WriteLine("  server: " + st));
+        if (!ok)
+        {
+            Console.WriteLine("The server did not start: " + why);
+            foreach (var l in LocalServer.Tail(state.Log, 15)) Console.WriteLine("  " + l);
+            if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
+            return 1;
+        }
+        Console.WriteLine("The server is ready.");
+        if (args.Contains("--server-only")) { Console.WriteLine("Left running (--server-only); 'day8-launcher solo stop' stops it."); return 0; }
+
+        var server = LocalServer.AsServer(state);
+        var sync = await SyncWithConsole(server);
+        var extra = server.UiArgs().Concat(sync.GameArgs()).Concat(LocalServer.ProfileArguments()).ToList();
+        var nui = await EnsureNuiWithConsole(args.Contains("--no-nui"));
+        if (nui != null) extra.Add(NuiPackage.GameArg(nui));
+        var loadscreen = sync.Loadscreen ?? GameStarter.FindLoadscreen(sync.ResourceDirs);
+        if (GameStarter.AlreadyRunning()) throw new Exception("7 Days to Die is already running. Close it first.");
+        var r = GameStarter.StartDetached(shadow, "127.0.0.1", state.Port, null, o.GameName + " (singleplayer)", false, loadscreen, extra);
+        Console.WriteLine($"Game started (pid {r.Pid}), log: {r.LogPath}");
+        await GameStarter.WaitForGame(r, 90, _ => Console.Write("."));
+        Console.WriteLine();
+        Console.WriteLine(r.GameRunning ? "7 Days to Die is running and joins your world. The server stops by itself after you quit." : "Problem: " + r.Problem);
+        return r.GameRunning ? 0 : 1;
     }
 
     /// <summary>day8-launcher mods [folder|zip]: what each mod is to Day8.</summary>
