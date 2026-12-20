@@ -5,7 +5,9 @@ The player launcher for **Day8**, by Steel Hull Studio. Day8 is a platform for m
 What it does:
 - shows the Day8 server list;
 - downloads a server's mods automatically;
-- starts 7 Days to Die (without EAC) and connects.
+- starts 7 Days to Die (without EAC) and connects;
+- singleplayer: your own world on a Day8 server on your PC;
+- turns XML mods into Day8 resources (Lua, or Legacy XML).
 
 It runs on Windows and on Linux (through Proton).
 
@@ -44,8 +46,30 @@ dotnet run --project src/Day8.Launcher.Cli -- list
 dotnet run --project src/Day8.Launcher.Cli -- join <server id>
 ```
 `join` starts the game and connects. Steam must be running. Add `--dry-run` to only print the command.
+```
+dotnet run --project src/Day8.Launcher.Cli -- solo --name "My World"      # singleplayer
+dotnet run --project src/Day8.Launcher.Cli -- mods                        # your mods, and what each is to Day8
+dotnet run --project src/Day8.Launcher.Cli -- convert <mod|folder|zip> --lua
+```
 
 Servers with their own HTML screens (HUD, menus, character creator) need **Day8 NUI**, the HTML engine. The launcher shows its size and downloads it the first time. That is about 210 MB, about 490 MB on disk, kept once for all servers. A stopped download continues next time. You can also join without it; the server's screens then do not show. `day8-launcher nui` shows the installed version, `--no-nui` on `join` skips it, and the licences are under Settings → About.
+
+## Singleplayer
+Singleplayer is a Day8 server on your own PC: the launcher starts the game as a dedicated server (`7DaysToDie.exe -dedicated`, from the Day8 profile, without a window), waits until the world is ready, and the game joins it like any Day8 server. Resources, HTML screens, content downloads and live resource restarts work exactly as on a server.
+- Everything lives in the Day8 data folder: `singleplayer/` (the server's saves in `userdata/`, its `resources/`, `day8.cfg`, `serverconfig.xml`, logs) and `profile/` (the game's settings and profiles for Day8 singleplayer). Your normal saves and settings are not touched.
+- Only the game on your PC can join, you are admin of your world (`day8 restart <resource>` in the F1 console), and the server saves and stops by itself shortly after you quit.
+- Resources: put Day8 resources in `singleplayer/resources/`, or convert your mods (below). The Singleplayer page switches them on or off.
+- More in day8-core `docs/SINGLEPLAYER_AND_LEGACY_MODS.md`.
+
+## No DLL mods
+Day8 never runs DLL mods. Before every start the launcher looks at every mod that would come along (a server's mods, your own when "Day8 mods only" is off, and the game's user data `Mods` folder). When any contains code it asks: continue without these mods, or stop. The only code in a Day8 game is Day8Core (a checked download) and the game's own 0_TFP_Harmony.
+
+## Your mods as Day8 resources
+The Singleplayer page lists the mods in your game's `Mods` folders (and any folder or zip you add). An XML mod can be converted, the original stays untouched:
+- **Lua (recommended):** a full port to Day8's Lua content API; the content scripts make exactly the same game data. If the mod uses something Lua cannot do yet (XUi windows, POIs, `<csv>` patches), nothing is written and the report says what.
+- **Legacy XML:** the mod's own XML and files, unchanged, in a `legacy 'xml'` resource. Works with every XML mod, until Day8 1.0.
+
+Converted mods go to `singleplayer/resources/[legacy]/`; copy one into a server's `resources/` folder and `ensure` it to use it there.
 
 ## How it starts the game
 - **Day8 profile:** a shadow game folder in the Day8 data folder. It links to the real install and has its own `Mods` folder, holding 0_TFP_Harmony, Day8Core and the server's mods. Your own mods and the real install are never touched. On Linux these are symbolic links; on Windows they are directory junctions, which need no administrator rights.
