@@ -67,7 +67,7 @@ Day8 never runs DLL mods. Before every start the launcher looks at every mod tha
 ## Your mods as Day8 resources
 The Singleplayer page lists the mods in your game's `Mods` folders (and any folder or zip you add). An XML mod can be converted, the original stays untouched:
 - **Lua (recommended):** a full port to Day8's Lua content API; the content scripts make exactly the same game data. If the mod uses something Lua cannot do yet (XUi windows, POIs, `<csv>` patches), nothing is written and the report says what.
-- **Legacy XML:** the mod's own XML and files, unchanged, in a `legacy 'xml'` resource. Works with every XML mod, until Day8 1.0.
+- **Legacy XML:** the mod's own XML and files, unchanged, in a `legacy 'xml'` resource. Works with every XML mod.
 
 Converted mods go to `singleplayer/resources/[legacy]/`; copy one into a server's `resources/` folder and `ensure` it to use it there.
 

@@ -150,7 +150,7 @@ namespace Day8.Launcher.App
             page.Children.Add(Heading2("Your mods"));
             page.Children.Add(new TextBlock
             {
-                Text = "Day8 does not load mods from the game's Mods folder. XML mods can be converted into Day8 resources: to Lua (recommended: a full port to Day8's Lua content API) or to Legacy XML (the mod's own files, unchanged: always works, until Day8 1.0). The original mod is never changed. Mods with code (DLL) are never loaded with Day8.",
+                Text = "Day8 does not load mods from the game's Mods folder. XML mods can be converted into Day8 resources: to Lua (recommended: a full port to Day8's Lua content API) or to Legacy XML (the mod's own files, unchanged). The original mod is never changed. Mods with code (DLL) are never loaded with Day8.",
                 Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
             });
             var mods = ModScanner.PlayerMods(g).Concat(_addedMods).Where(m => m.Kind != ModKind.Game && m.Kind != ModKind.Empty).ToList();
@@ -207,7 +207,7 @@ namespace Day8.Launcher.App
                 {
                     MaxWidth = 420, TextWrapping = TextWrapping.Wrap,
                     Text = "The mod's own XML and files, unchanged, in a Day8 resource (legacy 'xml'). Works with every XML mod, but stays the old way: " +
-                           "it cannot be mixed with Lua, and legacy XML support ends with Day8 1.0. Use it when the Lua conversion reports problems.",
+                           "it cannot be mixed with Lua. Use it when the Lua conversion reports problems.",
                 });
                 legacy.Click += async (_, __) => await ConvertMod(m, ConvertMode.LegacyXml);
                 buttons.Children.Add(lua); buttons.Children.Add(legacy);
