@@ -122,6 +122,12 @@ namespace Day8.Launcher.App
 
             // Resources of the local server
             page.Children.Add(Heading2("Resources"));
+            var resDir = LocalServer.ResourcesDir();
+            page.Children.Add(new TextBlock
+            {
+                Text = $"Put downloaded Day8 resources (each folder containing resource.lua) inside {resDir}, then check them below to enable. Find official addons, ORP, and community resources on the Day8 website or Nexus Mods.",
+                Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
+            });
             var res = LocalServer.Resources();
             var resPanel = new StackPanel { Spacing = 4 };
             if (res.Count == 0) resPanel.Children.Add(new TextBlock { Text = "No resources yet. Convert one of your mods below, or put Day8 resources in the resources folder.", Foreground = Muted, TextWrapping = TextWrapping.Wrap });
@@ -134,8 +140,10 @@ namespace Day8.Launcher.App
                 resPanel.Children.Add(cb);
             }
             var openRes = new Button { Content = "Open the resources folder" };
-            openRes.Click += (_, __) => OpenFolder(LocalServer.ResourcesDir());
-            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { openRes } });
+            openRes.Click += (_, __) => OpenFolder(resDir);
+            var findRes = new Button { Content = "Find resources online" };
+            findRes.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/resources/");
+            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { openRes, findRes } });
             page.Children.Add(Card(resPanel));
 
             // The player's own mods
