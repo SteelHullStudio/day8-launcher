@@ -39,12 +39,13 @@ namespace Day8.Launcher
             {
                 if (!Directory.Exists(d)) continue;
                 var m = ModScanner.Classify(d, "linked");
-                if (m.Kind == ModKind.Code || (m.Kind != ModKind.Game && m.CodeFiles.Count > 0))
-                    list.Add(new CodeMod { Name = m.Name, Where = "the mods for this start", Files = m.CodeFiles, Dir = m.Dir });
+                // The whole folder is linked into the game: every code file counts, also in build folders.
+                if (m.Kind != ModKind.Game && m.AnyCodeFiles.Count > 0)
+                    list.Add(new CodeMod { Name = m.Name, Where = "the mods for this start", Files = m.AnyCodeFiles, Dir = m.Dir });
             }
             foreach (var m in ModScanner.ScanModsFolder(userDataModsDir, "userdata"))
-                if (m.CodeFiles.Count > 0)
-                    list.Add(new CodeMod { Name = m.Name, Where = userDataLabel, Files = m.CodeFiles, Dir = m.Dir, InUserData = true });
+                if (m.AnyCodeFiles.Count > 0)
+                    list.Add(new CodeMod { Name = m.Name, Where = userDataLabel, Files = m.AnyCodeFiles, Dir = m.Dir, InUserData = true });
             return list;
         }
 

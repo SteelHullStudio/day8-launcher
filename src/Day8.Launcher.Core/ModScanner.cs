@@ -33,8 +33,16 @@ namespace Day8.Launcher
         public bool HasModInfo;
         /// <summary>From ModInfo.xml; Name falls back to the folder name.</summary>
         public string Name, DisplayName, Version, Author, Description, Website;
-        /// <summary>Code files, relative to the mod folder, with forward slashes.</summary>
+        /// <summary>Compiled code the mod brings (DLL, EXE, SO, ...) outside build folders, relative, with forward slashes:
+        /// any of them makes it a code mod.</summary>
         public List<string> CodeFiles = new List<string>();
+        /// <summary>Every code or script file anywhere in the folder, build folders included: what linking the whole folder into
+        /// the game would bring along (the DLL check before a start uses this).</summary>
+        public List<string> AnyCodeFiles = new List<string>();
+        /// <summary>Build and editor leftovers the game never reads (obj/, bin/, sources, *.pdb, logs, helper scripts): never copied.</summary>
+        public List<string> JunkFiles = new List<string>();
+        /// <summary>Other mods inside this folder (an optional part shipped inside the main one), relative: scanned on their own.</summary>
+        public List<string> NestedMods = new List<string>();
         /// <summary>Config/**/*.xml.</summary>
         public int ConfigXml;
         public bool Localization;
@@ -60,11 +68,57 @@ namespace Day8.Launcher
         /// plus compiled Python.
         /// </summary>
         public static readonly string[] CodeExtensions = { ".dll", ".exe", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".sh", ".com", ".scr", ".msi", ".jar", ".py", ".pyd", ".pyc" };
+        /// <summary>Compiled code: a mod with any of these outside build folders is a code mod.</summary>
+        private static readonly string[] BinaryCode = { ".dll", ".exe", ".so", ".dylib", ".pyd", ".jar", ".msi", ".scr", ".com" };
+        /// <summary>Build, editor and version-control folders: their content is never part of what the game loads.</summary>
+        public static readonly string[] JunkFolders = { "obj", "bin", "__pycache__", ".vs", ".vscode", ".idea", ".git", ".svn" };
+        /// <summary>Files the game never reads: sources, project files, debug symbols, logs, helper scripts.</summary>
+        public static readonly string[] JunkExtensions = { ".pdb", ".mdb", ".cs", ".csproj", ".sln", ".user", ".suo", ".cache", ".log", ".bat", ".cmd", ".ps1", ".sh", ".py", ".pyc", ".tmp", ".bak", ".orig" };
         public const string GameHarmony = "0_TFP_Harmony";
         public const string Day8CoreName = "Day8Core";
         private static readonly string[] ModletFolders = { "Config", "Resources", "UIAtlases" };
 
         public static bool IsCodeFile(string path) => CodeExtensions.Contains(Path.GetExtension(path ?? "").ToLowerInvariant());
+
+        /// <summary>True for build and editor leftovers (relative path, forward slashes): inside a build folder, or a file type the game never reads.</summary>
+        public static bool IsJunk(string rel)
+        {
+            var parts = (rel ?? "").Split('/');
+            for (int i = 0; i < parts.Length - 1; i++)
+                if (JunkFolders.Contains(parts[i], StringComparer.OrdinalIgnoreCase)) return true;
+            var name = parts[parts.Length - 1];
+            return JunkExtensions.Contains(Path.GetExtension(name).ToLowerInvariant()) || name.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase) || name == ".DS_Store";
+        }
+
+        /// <summary>
+        /// The files of a mod that belong to it, relative with forward slashes: without build leftovers and without other mods
+        /// inside it. ModInfo.xml is included.
+        /// </summary>
+        public static IEnumerable<(string rel, string full)> ModFiles(ScannedMod m) =>
+            Directory.GetFiles(m.Dir, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal)
+                .Select(f => (rel: Rel(m.Dir, f), full: f))
+                .Where(x => !m.NestedMods.Any(n => x.rel.StartsWith(n + "/", StringComparison.Ordinal)) && !IsJunk(x.rel));
+
+        /// <summary>Folders inside a mod that are mods themselves (ModInfo.xml or resource.lua), up to four levels deep, relative.</summary>
+        private static List<string> NestedIn(string dir)
+        {
+            var found = new List<string>();
+            var root = Path.GetFullPath(dir);
+            void Walk(string d, int level)
+            {
+                if (level > 4) return;
+                foreach (var s in Directory.GetDirectories(d))
+                {
+                    var name = Path.GetFileName(s);
+                    if (JunkFolders.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (File.Exists(Path.Combine(s, "ModInfo.xml")) || File.Exists(Path.Combine(s, "resource.lua")) || File.Exists(Path.Combine(s, "manifest.lua")))
+                    { found.Add(Rel(root, s)); continue; }
+                    Walk(s, level + 1);
+                }
+            }
+            try { Walk(root, 1); } catch { }
+            return found;
+        }
 
         /// <summary>Classifies one mod folder.</summary>
         public static ScannedMod Classify(string dir, string source = null)
@@ -81,11 +135,17 @@ namespace Day8.Launcher
             List<string> files;
             try { files = Directory.GetFiles(dir, "*", SearchOption.AllDirectories).ToList(); }
             catch (Exception e) { m.Problem = "the folder cannot be read: " + e.Message; m.Kind = ModKind.Empty; return m; }
+            m.NestedMods = NestedIn(dir);
+            var tops = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in files)
             {
                 var rel = Rel(m.Dir, f);
-                if (IsCodeFile(f)) m.CodeFiles.Add(rel);
+                if (m.NestedMods.Any(n => rel.StartsWith(n + "/", StringComparison.Ordinal))) continue;   // another mod's file
+                if (IsCodeFile(f) || BinaryCode.Contains(Path.GetExtension(f).ToLowerInvariant())) m.AnyCodeFiles.Add(rel);
+                if (IsJunk(rel)) { m.JunkFiles.Add(rel); continue; }
+                if (BinaryCode.Contains(Path.GetExtension(f).ToLowerInvariant())) m.CodeFiles.Add(rel);
                 var top = rel.Split('/')[0];
+                if (rel.Contains('/')) tops.Add(top);
                 if (top.Equals("Config", StringComparison.OrdinalIgnoreCase))
                 {
                     if (f.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) m.ConfigXml++;
@@ -95,7 +155,9 @@ namespace Day8.Launcher
                 else if (top.Equals("Resources", StringComparison.OrdinalIgnoreCase) && (f.EndsWith(".unity3d", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase))) m.Bundles++;
             }
             m.CodeFiles.Sort(StringComparer.Ordinal);
-            foreach (var d in Directory.GetDirectories(dir).Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            m.AnyCodeFiles.Sort(StringComparer.Ordinal);
+            // Top-level folders that hold files of this mod (build folders and folders holding only other mods do not count).
+            foreach (var d in tops.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
                 if (!ModletFolders.Any(x => x.Equals(d, StringComparison.OrdinalIgnoreCase)) && !d.StartsWith(".")) m.OtherFolders.Add(d);
 
             if (m.Folder.Equals(GameHarmony, StringComparison.OrdinalIgnoreCase) || m.Folder.Equals(Day8CoreName, StringComparison.OrdinalIgnoreCase)
@@ -123,16 +185,17 @@ namespace Day8.Launcher
 
         /// <summary>
         /// Mod folders inside an unpacked download: every folder with a ModInfo.xml (up to four levels deep), or Day8
-        /// resources; a folder that is a mod is not searched further.
+        /// resources, also optional parts in a folder of their own or inside the main mod. Build folders are skipped.
         /// </summary>
         public static List<string> FindModFolders(string root, int depth = 4)
         {
             var found = new List<string>();
             void Walk(string d, int level)
             {
-                if (File.Exists(Path.Combine(d, "ModInfo.xml")) || File.Exists(Path.Combine(d, "resource.lua")) || File.Exists(Path.Combine(d, "manifest.lua"))) { found.Add(d); return; }
+                if (File.Exists(Path.Combine(d, "ModInfo.xml")) || File.Exists(Path.Combine(d, "resource.lua")) || File.Exists(Path.Combine(d, "manifest.lua"))) found.Add(d);
                 if (level >= depth) return;
-                foreach (var s in Directory.GetDirectories(d).OrderBy(x => x, StringComparer.OrdinalIgnoreCase)) Walk(s, level + 1);
+                foreach (var s in Directory.GetDirectories(d).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    if (!JunkFolders.Contains(Path.GetFileName(s), StringComparer.OrdinalIgnoreCase)) Walk(s, level + 1);
             }
             if (Directory.Exists(root)) Walk(root, 0);
             return found;
