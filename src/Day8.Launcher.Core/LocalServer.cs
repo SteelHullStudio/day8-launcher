@@ -455,11 +455,15 @@ namespace Day8.Launcher
                 if (await Task.WhenAny(connect, Task.Delay(3000)).ConfigureAwait(false) == connect && tcp.Connected)
                 {
                     var stream = tcp.GetStream();
-                    await Task.Delay(500).ConfigureAwait(false);   // the greeting
+                    // Read the greeting first, and the answer after: a connection closed with unread data is reset, and the
+                    // server can then drop the command before it ran.
+                    await ReadFor(stream, 1500, null).ConfigureAwait(false);
                     var cmd = Encoding.ASCII.GetBytes("shutdown\r\n");
                     await stream.WriteAsync(cmd, 0, cmd.Length).ConfigureAwait(false);
                     await stream.FlushAsync().ConfigureAwait(false);
-                    LauncherLog.Write("singleplayer: shutdown sent to the local server");
+                    var answer = await ReadFor(stream, 5000, "Shutting server down").ConfigureAwait(false);
+                    LauncherLog.Write("singleplayer: shutdown sent to the local server" + (answer.Contains("Shutting server down") ? " (it is shutting down)" : ""));
+                    try { tcp.Client.Shutdown(SocketShutdown.Send); } catch { }
                 }
             }
             catch (Exception e) { LauncherLog.Write("singleplayer: telnet shutdown failed: " + e.Message); }
@@ -473,6 +477,26 @@ namespace Day8.Launcher
             Kill(s);
             await Task.Delay(2000).ConfigureAwait(false);
             return Running() == null;
+        }
+
+        /// <summary>Reads what arrives for up to <paramref name="ms"/> milliseconds, or until <paramref name="until"/> was seen.</summary>
+        private static async Task<string> ReadFor(NetworkStream stream, int ms, string until)
+        {
+            var sb = new StringBuilder();
+            var buf = new byte[4096];
+            using var cts = new CancellationTokenSource(ms);
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var n = await stream.ReadAsync(buf, 0, buf.Length, cts.Token).ConfigureAwait(false);
+                    if (n <= 0) break;
+                    sb.Append(Encoding.UTF8.GetString(buf, 0, n));
+                    if (until != null && sb.ToString().Contains(until)) break;
+                }
+            }
+            catch { }
+            return sb.ToString();
         }
 
         /// <summary>Ends the server process (and on Linux its Proton unit or process group).</summary>
