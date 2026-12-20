@@ -33,10 +33,18 @@ namespace Day8.Launcher
         [JsonPropertyName("files")] public List<ContentFileInfo> Files { get; set; } = new List<ContentFileInfo>();
     }
 
+    /// <summary>A mod or file the server did not offer to players, and why (Day8Core: mods with code are never sent).</summary>
+    public sealed class ContentSkippedInfo
+    {
+        [JsonPropertyName("name")] public string Name { get; set; }
+        [JsonPropertyName("reason")] public string Reason { get; set; }
+    }
+
     public sealed class ContentManifestInfo
     {
         [JsonPropertyName("format")] public int Format { get; set; }
         [JsonPropertyName("packs")] public List<ContentPackInfo> Packs { get; set; } = new List<ContentPackInfo>();
+        [JsonPropertyName("skipped")] public List<ContentSkippedInfo> Skipped { get; set; } = new List<ContentSkippedInfo>();
     }
 
     public sealed class SyncProgress
@@ -60,6 +68,10 @@ namespace Day8.Launcher
         public string Loadscreen;
         /// <summary>The server's pause menu page (full path) or null.</summary>
         public string PauseMenu;
+        /// <summary>The server's mods with code: never downloaded or linked (Day8 never runs DLL mods); the player is asked before the start.</summary>
+        public List<CodeMod> CodeMods = new List<CodeMod>();
+        /// <summary>SHA-256 of the manifest that was synced.</summary>
+        public string ManifestHash;
 
         /// <summary>The game argument that hands the content resources to Day8Core.</summary>
         public List<string> GameArgs()
@@ -74,12 +86,12 @@ namespace Day8.Launcher
     /// <summary>
     /// Downloads what a server needs (its content manifest) into a cache shared by all servers, then builds
     /// this server's pack folders out of links to that cache. Trust chain: the manifest must match the hash
-    /// the server list (HTTPS) reports, and every file must match its SHA-256 in the manifest. Code files
-    /// (DLL, EXE, ...) are refused even if a server lists them.
+    /// the server list (HTTPS) reports, and every file must match its SHA-256 in the manifest. A pack with code
+    /// files (DLL, EXE, ...) is never downloaded or linked, even if a server lists it: it is reported in
+    /// <see cref="SyncResult.CodeMods"/> so the player can continue without it or stop.
     /// </summary>
     public static class ContentSync
     {
-        private static readonly string[] CodeExtensions = { ".dll", ".exe", ".so", ".dylib", ".bat", ".cmd", ".ps1", ".sh", ".com", ".scr", ".msi", ".jar", ".py" };
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
         static ContentSync() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Day8Launcher/0.3");
 
@@ -125,13 +137,16 @@ namespace Day8.Launcher
                 throw new StaleContentException("the server's file list does not match what the Day8 server list reports (it just changed); refresh and try again");
             var manifest = JsonSerializer.Deserialize<ContentManifestInfo>(raw) ?? new ContentManifestInfo();
 
+            // Mods with code never come to this PC: the whole pack stays out (its XML would only fail without its code).
+            result.CodeMods = CodeModGuard.FromServer(manifest);
+            result.ManifestHash = hash;
+            manifest.Packs.RemoveAll(p => p.Files.Any(f => ModScanner.IsCodeFile(f.Path)));
             foreach (var p in manifest.Packs)
             {
                 if (!SafeName(p.Name)) throw new Exception($"refused pack name '{p.Name}'");
                 foreach (var f in p.Files)
                 {
                     if (!SafeRelPath(f.Path)) throw new Exception($"refused file path '{p.Name}/{f.Path}'");
-                    if (CodeExtensions.Contains(Path.GetExtension(f.Path).ToLowerInvariant())) throw new Exception($"refused code file '{p.Name}/{f.Path}': Day8 never runs code from servers");
                     if (f.Sha256 == null || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit)) throw new Exception($"bad hash for '{p.Name}/{f.Path}'");
                 }
             }
