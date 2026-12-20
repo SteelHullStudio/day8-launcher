@@ -32,7 +32,7 @@ namespace Day8.Launcher
         /// Code mods among the folders a start links into the Day8 profile's Mods folder, and in the game's user data Mods
         /// folder when the start uses the player's normal user data folder (pass null when it uses the Day8 profile's own).
         /// </summary>
-        public static List<CodeMod> Check(IEnumerable<string> modDirsToLink, string userDataModsDir)
+        public static List<CodeMod> Check(IEnumerable<string> modDirsToLink, string userDataModsDir, string userDataLabel = "the game's user data Mods folder")
         {
             var list = new List<CodeMod>();
             foreach (var d in modDirsToLink ?? Enumerable.Empty<string>())
@@ -44,7 +44,7 @@ namespace Day8.Launcher
             }
             foreach (var m in ModScanner.ScanModsFolder(userDataModsDir, "userdata"))
                 if (m.CodeFiles.Count > 0)
-                    list.Add(new CodeMod { Name = m.Name, Where = "the game's user data Mods folder", Files = m.CodeFiles, Dir = m.Dir, InUserData = true });
+                    list.Add(new CodeMod { Name = m.Name, Where = userDataLabel, Files = m.CodeFiles, Dir = m.Dir, InUserData = true });
             return list;
         }
 

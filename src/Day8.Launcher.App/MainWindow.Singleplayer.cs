@@ -369,8 +369,8 @@ namespace Day8.Launcher.App
                 }
 
                 // No DLL mods: the Day8 profile's own Mods folders (the player's own mods are never linked in singleplayer).
-                var code = CodeModGuard.Check(new string[0], Path.Combine(LocalServer.ProfileDir(), "Mods"))
-                    .Concat(CodeModGuard.Check(new string[0], Path.Combine(LocalServer.UserDataDir(), "Mods"))).ToList();
+                var code = CodeModGuard.Check(new string[0], Path.Combine(LocalServer.ProfileDir(), "Mods"), "the Day8 profile's Mods folder")
+                    .Concat(CodeModGuard.Check(new string[0], Path.Combine(LocalServer.UserDataDir(), "Mods"), "the singleplayer server's Mods folder")).ToList();
                 if (code.Count > 0)
                 {
                     if (!await AskCodeMods(code)) { SetStatus("Stopped: nothing was started."); return; }
