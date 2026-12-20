@@ -54,6 +54,8 @@ namespace Day8.Launcher
         public string Method { get; set; }
         public string Unit { get; set; }
         public string Day8Core { get; set; }
+        /// <summary>The ensure lines it started with.</summary>
+        public List<string> Ensure { get; set; } = new List<string>();
     }
 
     /// <summary>
@@ -355,12 +357,20 @@ namespace Day8.Launcher
             var state = new LocalServerState
             {
                 Pid = r.Pid, Port = port, ContentPort = content, TelnetPort = telnet, World = o.World, Game = o.GameName,
-                Started = DateTime.UtcNow, Log = log, Method = r.Method, Unit = r.Unit, Day8Core = day8CoreVersion,
+                Started = DateTime.UtcNow, Log = log, Method = r.Method, Unit = r.Unit, Day8Core = day8CoreVersion, Ensure = new List<string>(o.Ensure),
             };
             File.WriteAllText(StatePath(), JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
             LauncherLog.Write($"singleplayer: server started ({r.Method}, pid {r.Pid}), port {port}, world {o.World}/{o.GameName}, log {log}");
             return state;
         }
+
+        /// <summary>
+        /// A running server can be joined again as it is when it runs the same game, resources and Day8Core (the player
+        /// quit and plays on within the idle time); anything else means a restart.
+        /// </summary>
+        public static bool CanReuse(LocalServerState s, LocalServerOptions o, string day8CoreVersion) =>
+            s != null && string.Equals(s.World, o.World, StringComparison.OrdinalIgnoreCase) && string.Equals(s.Game, o.GameName, StringComparison.OrdinalIgnoreCase)
+            && s.Day8Core == day8CoreVersion && (s.Ensure ?? new List<string>()).SequenceEqual(o.Ensure ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The server as a Day8 server entry, for the content sync and the join.</summary>
         public static Day8Server AsServer(LocalServerState s) => new Day8Server
@@ -415,7 +425,7 @@ namespace Day8.Launcher
                 if (l.Contains("[MODS]")) return "loading Day8";
                 if (l.Contains("Loading config") || l.Contains("XML loader")) return "reading the game's configuration";
             }
-            return lines.Count > 0 ? "starting" : null;
+            return lines.Count > 0 && lines.Count < 120 ? "starting" : null;
         }
 
         /// <summary>A line that means the server will not come up (a port taken, a bad config), or null.</summary>

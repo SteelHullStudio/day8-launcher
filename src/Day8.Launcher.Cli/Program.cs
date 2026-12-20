@@ -411,13 +411,14 @@ internal static class Program
         foreach (var p in g.Problems.Where(p => !(serverOnly && p.Contains("Steam is not running")))) Console.WriteLine("problem: " + p);
         var canStart = serverOnly ? g.GameExe != null && (GameInstall.IsWindows || g.ProtonPath != null) : g.Ready;
         if (!canStart && !args.Contains("--dry-run")) throw new Exception("not ready to start " + (serverOnly ? "the server" : "the game") + " (see problems above)");
-        var old = LocalServer.Running();
-        if (old != null) { Console.WriteLine("A singleplayer server still runs; stopping it first."); await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), Console.WriteLine); }
         var code = CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.ProfileDir(), "Mods")).Concat(CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.UserDataDir(), "Mods"))).ToList();
         if (code.Count > 0) { Console.WriteLine(CodeModGuard.Describe(code)); Console.WriteLine("Remove them from the Day8 profile first."); return 4; }
 
         var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, null, SelfUpdate.NormalizeChannel(LauncherSettings.Load().UpdateChannel));
         o.Ensure = LocalServer.EnsureList();
+        var old = LocalServer.Running();
+        var reuse = LocalServer.CanReuse(old, o, ver);
+        if (old != null && !reuse) { Console.WriteLine("A singleplayer server still runs with another game or other resources; stopping it first."); await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), Console.WriteLine); }
         Console.WriteLine($"Singleplayer: {o.GameName} ({o.World}), Day8Core {ver}, resources: {(o.Ensure.Count == 0 ? "none" : string.Join(", ", o.Ensure))}");
         if (args.Contains("--dry-run"))
         {
@@ -428,8 +429,8 @@ internal static class Program
             return 0;
         }
         var shadow = Day8Profile.Prepare(g, coreDir, new string[0], out _);
-        var state = LocalServer.Start(g, shadow, o, ver);
-        Console.WriteLine($"Server started (pid {state.Pid}, {state.Method}), port {state.Port}, log {state.Log}");
+        var state = reuse ? old : LocalServer.Start(g, shadow, o, ver);
+        Console.WriteLine(reuse ? $"The server of this game still runs (port {state.Port}): joining it again." : $"Server started (pid {state.Pid}, {state.Method}), port {state.Port}, log {state.Log}");
         var (ok, why) = await LocalServer.WaitReady(state, TimeSpan.FromMinutes(o.World == "RWG" ? 30 : 10), st => Console.WriteLine("  server: " + st));
         if (!ok)
         {

@@ -362,9 +362,6 @@ namespace Day8.Launcher.App
             SetBusy(true);
             try
             {
-                // A server left from before (the game was closed a moment ago, or a crash): stopped first.
-                var old = LocalServer.Running();
-                if (old != null) await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)));
                 if (GameStarter.AlreadyRunning())
                 {
                     SetStatus("7 Days to Die is already running. Close it first: two copies break each other.", warn: true);
@@ -394,11 +391,14 @@ namespace Day8.Launcher.App
                     throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
                         "Check your internet connection and press Retry.", "Day8Core is downloaded once; after that singleplayer also starts without internet.");
                 }
-                var shadow = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, new string[0], out _));
-
                 o.Ensure = LocalServer.EnsureList();
-                SetStatus($"Starting the singleplayer server ({o.GameName})…", busyIndicator: true);
-                var state = await Task.Run(() => LocalServer.Start(_game, shadow, o, coreVersion));
+                // A server left from before: the same game is joined again as it is; anything else is stopped first.
+                var old = LocalServer.Running();
+                var reuse = LocalServer.CanReuse(old, o, coreVersion);
+                if (old != null && !reuse) await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)));
+                var shadow = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, new string[0], out _));
+                SetStatus(reuse ? $"The server of {o.GameName} still runs: joining it again…" : $"Starting the singleplayer server ({o.GameName})…", busyIndicator: true);
+                var state = reuse ? old : await Task.Run(() => LocalServer.Start(_game, shadow, o, coreVersion));
                 var (ok, why) = await LocalServer.WaitReady(state, TimeSpan.FromMinutes(o.World == "RWG" ? 30 : 10),
                     stage => Dispatcher.UIThread.Post(() => SetStatus("Singleplayer server: " + stage + "…", busyIndicator: true)));
                 if (!ok)
