@@ -406,8 +406,11 @@ internal static class Program
         };
         if (int.TryParse(Opt("--port"), out var port)) o.Port = port;
         if (!LocalServer.ValidGameName(o.GameName)) throw new Exception("a game name may have letters, digits, spaces, dots, dashes and underscores");
-        foreach (var p in g.Problems) Console.WriteLine("problem: " + p);
-        if (!g.Ready && !args.Contains("--dry-run")) throw new Exception("not ready to start the game (see problems above)");
+        var serverOnly = args.Contains("--server-only");
+        // The server alone needs the game files (and Proton on Linux), not a running Steam.
+        foreach (var p in g.Problems.Where(p => !(serverOnly && p.Contains("Steam is not running")))) Console.WriteLine("problem: " + p);
+        var canStart = serverOnly ? g.GameExe != null && (GameInstall.IsWindows || g.ProtonPath != null) : g.Ready;
+        if (!canStart && !args.Contains("--dry-run")) throw new Exception("not ready to start " + (serverOnly ? "the server" : "the game") + " (see problems above)");
         var old = LocalServer.Running();
         if (old != null) { Console.WriteLine("A singleplayer server still runs; stopping it first."); await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), Console.WriteLine); }
         var code = CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.ProfileDir(), "Mods")).Concat(CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.UserDataDir(), "Mods"))).ToList();
@@ -436,7 +439,7 @@ internal static class Program
             return 1;
         }
         Console.WriteLine("The server is ready.");
-        if (args.Contains("--server-only")) { Console.WriteLine("Left running (--server-only); 'day8-launcher solo stop' stops it."); return 0; }
+        if (serverOnly) { Console.WriteLine("Left running (--server-only); 'day8-launcher solo stop' stops it."); return 0; }
 
         var server = LocalServer.AsServer(state);
         var sync = await SyncWithConsole(server);
