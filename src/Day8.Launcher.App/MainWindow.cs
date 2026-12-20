@@ -859,28 +859,44 @@ namespace Day8.Launcher.App
             }
             Loaded = true;
             if (!_updateChecked) { _updateChecked = true; _ = CheckForUpdate(); }
+            else _ = CheckUpdateNow();
+        }
+
+        private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
+        private bool _checkingUpdate;
+
+        private async Task<bool> CheckUpdateNow(bool forceCooldown = true)
+        {
+            if (_updateButton.IsVisible || _checkingUpdate) return false;
+            var now = DateTime.UtcNow;
+            if (forceCooldown && (now - _lastUpdateCheckUtc) < TimeSpan.FromSeconds(30)) return false;
+            _checkingUpdate = true;
+            _lastUpdateCheckUtc = now;
+            try
+            {
+                var u = await SelfUpdate.CheckAsync("app");
+                if (u.Available && !SelfUpdate.KnownBroken(u))
+                {
+                    _updateButton.Content = $"Restart to update to {u.Latest}";
+                    _updateButton.IsEnabled = true; _updateButton.IsVisible = true;
+                    _updateButton.Background = Accent; _updateButton.Foreground = Brushes.White;
+                    return true;
+                }
+            }
+            catch { /* offline: try again later */ }
+            finally { _checkingUpdate = false; }
+            return false;
         }
 
         /// <summary>
         /// The update window installed the newest launcher at start. While the launcher stays open, look again every
-        /// 30 minutes; a newer version shows a restart button (the update window installs it on the restart).
+        /// 30 minutes (or on Refresh, with a 30 s cooldown); a newer version shows a restart button.
         /// </summary>
         private async Task CheckForUpdate()
         {
             while (true)
             {
-                try
-                {
-                    var u = await SelfUpdate.CheckAsync("app");
-                    if (u.Available && !SelfUpdate.KnownBroken(u))
-                    {
-                        _updateButton.Content = $"Restart to update to {u.Latest}";
-                        _updateButton.IsEnabled = true; _updateButton.IsVisible = true;
-                        _updateButton.Background = Accent; _updateButton.Foreground = Brushes.White;
-                        return;
-                    }
-                }
-                catch { /* offline: try again later */ }
+                if (await CheckUpdateNow(forceCooldown: false)) return;
                 await Task.Delay(TimeSpan.FromMinutes(30));
             }
         }
