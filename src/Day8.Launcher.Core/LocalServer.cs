@@ -469,7 +469,7 @@ namespace Day8.Launcher
             p?.WaitForExit(10000);
         }
 
-        internal static List<string> Tail(string file, int lines)
+        public static List<string> Tail(string file, int lines)
         {
             try
             {

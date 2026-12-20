@@ -21,7 +21,8 @@ namespace Day8.Launcher.App
             try
             {
                 var shot = Array.IndexOf(args, "--screenshot");
-                if (shot >= 0 && shot + 1 < args.Length) return Screenshot(args[shot + 1], args.Contains("--settings") ? "settings" : args.Contains("--servers") ? "servers" : args.Contains("--error") ? "error" : "home");
+                if (shot >= 0 && shot + 1 < args.Length) return Screenshot(args[shot + 1], args.Contains("--settings") ? "settings" : args.Contains("--servers") ? "servers" : args.Contains("--error") ? "error"
+                    : args.Contains("--singleplayer") ? "solo" : args.Contains("--codemods") ? "codemods" : args.Contains("--report") ? "report" : "home");
                 BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
                 LauncherLog.Write("closed normally");
                 return 0;
@@ -50,12 +51,16 @@ namespace Day8.Launcher.App
                 .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
                 .SetupWithoutStarting();
             var w = new MainWindow();
+            if (int.TryParse(Environment.GetEnvironmentVariable("DAY8_SHOT_HEIGHT"), out var tall) && tall > 0) { w.WindowState = Avalonia.Controls.WindowState.Normal; w.Height = tall; }
             w.Show();
             var until = DateTime.UtcNow.AddSeconds(12);
             while (!w.Loaded && DateTime.UtcNow < until) { Dispatcher.UIThread.RunJobs(); Task.Delay(50).Wait(); }
             if (view == "settings") w.ShowSettings();
             else if (view == "servers") w.ShowBrowser();
             else if (view == "error") { w.ShowBrowser(); w.ShowSampleError(); }
+            else if (view == "solo") w.ShowSingleplayer();
+            else if (view == "codemods") { w.ShowSingleplayer(); w.ShowSampleCodeMods(); }
+            else if (view == "report") { w.ShowSingleplayer(); w.ShowSampleReport(); }
             for (int i = 0; i < 5; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); }
             var frame = w.CaptureRenderedFrame();
             frame?.Save(path);

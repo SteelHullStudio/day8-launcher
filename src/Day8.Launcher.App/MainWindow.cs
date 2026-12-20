@@ -17,7 +17,7 @@ namespace Day8.Launcher.App
     /// The Day8 Launcher window: server browser, server details with Play, direct connect,
     /// play without a server, and settings. Built in code (no XAML) to keep it small.
     /// </summary>
-    public sealed class MainWindow : Window
+    public sealed partial class MainWindow : Window
     {
         private static readonly IBrush Bg = Brush.Parse("#130f0c");
         private static readonly IBrush Panel = Brush.Parse("#1a1512");
@@ -144,7 +144,7 @@ namespace Day8.Launcher.App
             refresh.Click += async (_, __) => await Refresh();
 
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 0, 0) };
-            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("settings", "Settings") })
+            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("settings", "Settings") })
             {
                 var b = new Button { Content = label, Tag = key, FontFamily = Heading, FontSize = 16, FontWeight = FontWeight.SemiBold, Background = Brushes.Transparent, Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(0), BorderThickness = new Thickness(0, 0, 0, 2) };
                 b.Click += (_, __) => Navigate(key);
@@ -229,9 +229,10 @@ namespace Day8.Launcher.App
         {
             var connect = new Button { Content = "Connect" };
             connect.Click += async (_, __) => await Launch(_direct.Text?.Trim(), false);
-            var alone = new Button { Content = "Play without server" };
-            alone.Click += async (_, __) => await Launch("", false);
-            _playButtons.Add(connect); _playButtons.Add(alone);
+            var alone = new Button { Content = "Singleplayer" };
+            ToolTip.SetTip(alone, "Your own world on a Day8 server on this PC");
+            alone.Click += (_, __) => Navigate("solo");
+            _playButtons.Add(connect);
 
             var leftSide = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             leftSide.Children.Add(new TextBlock { Text = "Direct connect", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center });
@@ -382,8 +383,8 @@ namespace Day8.Launcher.App
             _details.Children.Add(s.Resources?.Count > 0 ? Chips(s.Resources, Brush.Parse("#2a1d16")) : new TextBlock { Text = "none listed", Foreground = Muted });
 
             var own = Day8Profile.PlayerMods(_game).Where(m => !Day8Profile.AlwaysFromGame.Contains(m)).ToList();
-            var modsText = !_settings.Day8ModsOnly || !Day8Profile.Supported
-                ? $"All mods in your game folder load ({own.Count + 1}).{(Day8Profile.Supported ? "" : " The Day8-only profile comes to Windows later.")}"
+            var modsText = !_settings.Day8ModsOnly
+                ? $"Your own XML mods load too ({own.Count}); mods with code (DLL) never do: the launcher asks before it starts without them."
                 : $"Day8 mods only: 0_TFP_Harmony, Day8Core{(string.IsNullOrEmpty(s.ContentUrl) ? "" : " + this server's mods")}{(own.Count > 0 ? $". Your {own.Count} own mod(s) stay off for this server and are not changed." : ".")}";
             _details.Children.Add(new TextBlock { Text = "MODS", FontSize = 11, Foreground = Muted, Margin = new Thickness(0, 6, 0, 0) });
             _details.Children.Add(new TextBlock { Text = modsText, TextWrapping = TextWrapping.Wrap, Foreground = Fg, FontSize = 12 });
@@ -563,6 +564,7 @@ namespace Day8.Launcher.App
             _view = view;
             if (view == "settings") { _settingsView = BuildSettings(); _main.Content = _settingsView; }
             else if (view == "servers") _main.Content = _browserView;
+            else if (view == "solo") _main.Content = BuildSingleplayer();
             else { BuildHome(); _main.Content = _homeView; }
             foreach (var b in _navButtons)
             {
@@ -733,7 +735,7 @@ namespace Day8.Launcher.App
             Row("7 Days to Die folder", gameDir, $"Found: {g.GameDir ?? "nothing"}{(g.BuildId != null ? $"  ·  build {g.BuildId}" : "")}");
             if (!GameInstall.IsWindows) Row("Proton (Linux)", proton, $"In use: {g.ProtonPath ?? "not found"}");
             Row("Server list address", master, null);
-            var day8Only = new CheckBox { Content = "Day8 mods only (recommended): start with 0_TFP_Harmony + Day8Core; your own mods stay off and untouched", IsChecked = _settings.Day8ModsOnly, IsEnabled = Day8Profile.Supported };
+            var day8Only = new CheckBox { Content = "Day8 mods only (recommended): start with 0_TFP_Harmony + Day8Core; your own mods stay off and untouched. Off: your own XML mods come along; mods with code (DLL) never do.", IsChecked = _settings.Day8ModsOnly, IsEnabled = Day8Profile.Supported };
             form.Children.Add(day8Only);
             var devChannel = new CheckBox { Content = "Development updates: get new launcher builds before they are released (less tested)", IsChecked = SelfUpdate.NormalizeChannel(_settings.UpdateChannel) == "development" };
             form.Children.Add(devChannel);
@@ -1033,7 +1035,8 @@ namespace Day8.Launcher.App
                 var start = _game;
                 string loadscreen = null;
                 var extraArgs = server?.UiArgs() ?? new List<string>();
-                if (_settings.Day8ModsOnly && Day8Profile.Supported)
+                // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
+                if (Day8Profile.Supported)
                 {
                     string coreDir;
                     try { (coreDir, _) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel); }
@@ -1044,6 +1047,10 @@ namespace Day8.Launcher.App
                     }
                     var modDirs = new List<string>();
                     loadscreen = null;
+                    // "Day8 mods only" off: the player's own mods come along (code mods are asked about below).
+                    if (!_settings.Day8ModsOnly && _game.GameDir != null)
+                        modDirs.AddRange(ModScanner.ScanModsFolder(Path.Combine(_game.GameDir, "Mods"), "game").Where(m => m.Kind == ModKind.Xml || m.Kind == ModKind.Code).Select(m => m.Dir));
+                    var codeMods = new List<CodeMod>();
                     if (server != null && !string.IsNullOrEmpty(server.ContentUrl))
                     {
                         _filesBar.IsVisible = true; _filesBar.Value = 0;
@@ -1067,7 +1074,8 @@ namespace Day8.Launcher.App
                                 "Check your internet connection.",
                                 "If it keeps failing, tell the server's owner: the details below say which file.");
                         }
-                        modDirs = sync.ModDirs;
+                        modDirs.AddRange(sync.ModDirs);
+                        codeMods.AddRange(sync.CodeMods);
                         loadscreen = sync.Loadscreen ?? GameStarter.FindLoadscreen(sync.ResourceDirs);
                         extraArgs.AddRange(sync.GameArgs());
                         _filesBar.Value = 1;
@@ -1079,6 +1087,16 @@ namespace Day8.Launcher.App
                             throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "The HTML engine that draws this server's screens is missing and could not be downloaded.",
                                 "Check your internet connection and press Retry.", "It is downloaded once (about 230 MB); later updates are only needed when a new engine comes out.");
                         extraArgs.Add(NuiPackage.GameArg(nui));
+                    }
+                    // Day8 never runs DLL mods: what would come along is asked about first (the mods linked into the Day8
+                    // profile, the game's user data Mods folder, and the server's own code mods).
+                    codeMods.AddRange(CodeModGuard.Check(modDirs, ModScanner.UserDataModsDir(_game)));
+                    if (codeMods.Count > 0)
+                    {
+                        if (!await AskCodeMods(codeMods)) { SetStatus("Stopped: nothing was started."); return; }
+                        modDirs = modDirs.Where(d => !codeMods.Any(c => c.Dir != null && Path.GetFullPath(c.Dir) == Path.GetFullPath(d))).ToList();
+                        // Mods in the user data folder can only be left out by starting with the Day8 profile's own one.
+                        if (codeMods.Any(c => c.InUserData)) extraArgs.AddRange(LocalServer.ProfileArguments());
                     }
                     start = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, modDirs, out _));
                 }
