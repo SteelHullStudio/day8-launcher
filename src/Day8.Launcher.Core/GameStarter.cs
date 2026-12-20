@@ -267,8 +267,26 @@ namespace Day8.Launcher
                 .Select(p => p.pid).ToList();
         }
 
-        /// <summary>True when 7 Days to Die (or a Proton start of it) is already running; a second copy in the same Proton prefix breaks both.</summary>
-        public static bool AlreadyRunning() => GameProcesses().Any() || ProtonRuns().Any();
+        /// <summary>
+        /// True when 7 Days to Die (or a Proton start of it) is already running; a second copy in the same Proton prefix breaks both.
+        /// A Proton start older than two minutes without a game process is not counted: Proton's wrapper waits until every
+        /// program in the prefix has ended, so after the game quit it lingers while the singleplayer server still runs.
+        /// </summary>
+        public static bool AlreadyRunning() => GameProcesses().Any() || ProtonRuns().Any(pid => AgeSeconds(pid) < 120);
+
+        /// <summary>Linux: how long a process has run (from /proc), or 0 when unknown.</summary>
+        internal static double AgeSeconds(int pid)
+        {
+            try
+            {
+                var stat = File.ReadAllText($"/proc/{pid}/stat");
+                var fields = stat.Substring(stat.LastIndexOf(')') + 2).Split(' ');
+                var startTicks = double.Parse(fields[19], System.Globalization.CultureInfo.InvariantCulture);   // field 22: starttime
+                var uptime = double.Parse(File.ReadAllText("/proc/uptime").Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+                return Math.Max(0, uptime - startTicks / 100.0);   // USER_HZ is 100 on Linux
+            }
+            catch { return 0; }
+        }
 
         private static IEnumerable<(int pid, string[] argv)> LinuxProcesses()
         {
