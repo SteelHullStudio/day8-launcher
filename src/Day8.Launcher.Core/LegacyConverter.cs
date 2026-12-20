@@ -155,6 +155,7 @@ namespace Day8.Launcher
             r.Target = o.OutDir == null ? null : Path.Combine(o.OutDir, r.ResourceName);
 
             ScanXmlForWarnings(mod, r);
+            try { ScanExtends(mod, o.GameConfigDir, r); } catch (Exception e) { r.Notes.Add("Could not check what the mod builds on: " + e.Message); }
             var plan = o.Mode == ConvertMode.Lua ? PlanLua(mod, o, r) : PlanLegacy(mod, o, r);
             if (!r.Ok || o.CheckOnly) return r;
 
@@ -571,6 +572,53 @@ namespace Day8.Launcher
             refs.RemoveWhere(x => x.Equals(mod.Name, StringComparison.Ordinal));
             if (refs.Count > 0) r.Notes.Add($"Uses files of other mods ({string.Join(", ", refs)}): convert and ensure those too, before this one.");
             if (modChecks.Count > 0) r.Notes.Add($"Checks for other mods ({string.Join(", ", modChecks)}); a converted mod counts under its resource name.");
+        }
+
+        private static readonly Dictionary<string, HashSet<string>> GameNames = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+        /// <summary>Names the game itself defines in one of its config files (items, blocks, entity classes), cached per file.</summary>
+        private static HashSet<string> GameDefines(string gameConfigDir, string file, string element)
+        {
+            var path = Path.Combine(gameConfigDir, file);
+            lock (GameNames)
+            {
+                if (GameNames.TryGetValue(path, out var known)) return known;
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                if (File.Exists(path))
+                    using (var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore }))
+                        while (reader.Read())
+                            if (reader.NodeType == XmlNodeType.Element && reader.Name == element && reader.GetAttribute("name") is string n) set.Add(n);
+                GameNames[path] = set;
+                return set;
+            }
+        }
+
+        /// <summary>
+        /// What the mod builds on (an item or block's Extends, an entity class's extends) that neither the game nor the mod
+        /// itself defines: it comes from another mod, which has to be there too (or is a DLL mod Day8 never loads).
+        /// </summary>
+        private static void ScanExtends(ScannedMod mod, string gameConfigDir, ConvertReport r)
+        {
+            if (string.IsNullOrEmpty(gameConfigDir) || !Directory.Exists(gameConfigDir)) return;
+            var cfg = Path.Combine(mod.Dir, "Config");
+            if (!Directory.Exists(cfg)) return;
+            var kinds = new[] { ("items.xml", "item"), ("blocks.xml", "block"), ("entityclasses.xml", "entity_class") };
+            var missing = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var (file, element) in kinds)
+            {
+                var f = Path.Combine(cfg, file);
+                if (!File.Exists(f)) continue;
+                XDocument doc;
+                try { doc = XDocument.Load(f); } catch { continue; }
+                var own = new HashSet<string>(doc.Descendants(element).Select(e => (string)e.Attribute("name")).Where(n => n != null), StringComparer.Ordinal);
+                var used = doc.Descendants(element).SelectMany(e =>
+                    e.Elements("property").Where(p => (string)p.Attribute("name") == "Extends").Select(p => (string)p.Attribute("value"))
+                     .Concat(new[] { (string)e.Attribute("extends") })).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim());
+                var game = GameDefines(gameConfigDir, file, element);
+                foreach (var n in used) if (!own.Contains(n) && !game.Contains(n)) missing.Add(n);
+            }
+            if (missing.Count > 0)
+                r.Warnings.Add($"It builds on things neither the game nor this mod defines ({string.Join(", ", missing.Take(6))}{(missing.Count > 6 ? $" and {missing.Count - 6} more" : "")}): another mod provides them. Convert and ensure that one too; if it is a DLL mod, Day8 never loads it and this mod will not work.");
         }
 
         private static string ResourceLua(ScannedMod mod, ConvertReport r, ConvertOptions o, bool legacy)
