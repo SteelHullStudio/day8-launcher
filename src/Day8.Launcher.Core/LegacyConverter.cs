@@ -154,6 +154,10 @@ namespace Day8.Launcher
             if (string.IsNullOrEmpty(o.OutDir) && !o.CheckOnly) { r.Problems.Add("No output folder given."); return r; }
             r.Target = o.OutDir == null ? null : Path.Combine(o.OutDir, r.ResourceName);
 
+            if (mod.JunkFiles.Count > 0)
+                r.Notes.Add($"Left out {mod.JunkFiles.Count} build or editor file(s) the game never reads ({string.Join(", ", mod.JunkFiles.Take(4))}{(mod.JunkFiles.Count > 4 ? ", …" : "")}).");
+            if (mod.NestedMods.Count > 0)
+                r.Notes.Add($"Holds other mods ({string.Join(", ", mod.NestedMods)}): each is a mod of its own and is converted separately.");
             ScanXmlForWarnings(mod, r);
             try { ScanExtends(mod, o.GameConfigDir, r); } catch (Exception e) { r.Notes.Add("Could not check what the mod builds on: " + e.Message); }
             var plan = o.Mode == ConvertMode.Lua ? PlanLua(mod, o, r) : PlanLegacy(mod, o, r);
@@ -215,11 +219,9 @@ namespace Day8.Launcher
         private static Plan PlanLegacy(ScannedMod mod, ConvertOptions o, ConvertReport r)
         {
             var plan = new Plan();
-            foreach (var f in Directory.GetFiles(mod.Dir, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+            foreach (var (rel, f) in ModScanner.ModFiles(mod))
             {
-                var rel = ModScanner.Rel(mod.Dir, f);
                 if (rel.Equals("ModInfo.xml", StringComparison.OrdinalIgnoreCase)) continue;
-                if (Path.GetExtension(f).Equals(".pdb", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(f).Equals(".mdb", StringComparison.OrdinalIgnoreCase)) continue;
                 // Top-level files (readme, licence) stay next to resource.lua: the game never loads them, players never download them.
                 plan.Copies.Add((rel.Contains('/') ? "game/" + rel : rel, f));
             }
@@ -236,6 +238,8 @@ namespace Day8.Launcher
         private static Plan PlanLua(ScannedMod mod, ConvertOptions o, ConvertReport r)
         {
             var plan = new Plan();
+            var mine = new HashSet<string>(ModScanner.ModFiles(mod).Select(x => x.full), StringComparer.Ordinal);
+            IEnumerable<string> Files(string dir, SearchOption o) => Directory.GetFiles(dir, "*", o).Where(mine.Contains).OrderBy(x => x, StringComparer.Ordinal);
             var assets = new StringBuilder();
             void AssetLine(string src, string dest) { assets.Append("Asset(").Append(Lua.Str(src)).Append(", ").Append(Lua.Str(dest)).Append(")\n"); r.Assets++; }
 
@@ -251,7 +255,7 @@ namespace Day8.Launcher
                     r.Problems.Add($"`{other}/`: the XML uses files from it (@modfolder:{other}/...), and Asset() only places files under Resources/. Use Legacy XML.");
                 else r.Notes.Add($"`{other}/` left out: the game never loads it (it stays in the original mod).");
             }
-            foreach (var f in Directory.GetFiles(mod.Dir, "*", SearchOption.TopDirectoryOnly).OrderBy(x => x, StringComparer.Ordinal))
+            foreach (var f in Files(mod.Dir, SearchOption.TopDirectoryOnly))
             {
                 var name = Path.GetFileName(f);
                 if (name.Equals("ModInfo.xml", StringComparison.OrdinalIgnoreCase)) continue;
@@ -264,7 +268,7 @@ namespace Day8.Launcher
             var cfg = Path.Combine(mod.Dir, "Config");
             if (Directory.Exists(cfg))
             {
-                foreach (var f in Directory.GetFiles(cfg, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                foreach (var f in Files(cfg, SearchOption.AllDirectories))
                 {
                     var rel = ModScanner.Rel(cfg, f);
                     var name = Path.GetFileName(f);
@@ -274,7 +278,8 @@ namespace Day8.Launcher
                         if (lua != null) plan.Texts.Add(("content/texts.lua", lua));
                         continue;
                     }
-                    if (name.StartsWith("Localization", StringComparison.OrdinalIgnoreCase)) { r.Problems.Add($"Config/{rel}: only Config/Localization.csv can be converted."); continue; }
+                    // The game (3.5) reads only Config/Localization.csv; Localization.txt and the like are left from older versions.
+                    if (name.StartsWith("Localization", StringComparison.OrdinalIgnoreCase)) { r.Notes.Add($"Config/{rel} left out: the game reads only Config/Localization.csv."); continue; }
                     if (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) { r.Notes.Add($"Config/{rel} left out: the game does not read it."); continue; }
                     var file = rel.ToLowerInvariant();
                     var xui = rel.StartsWith("XUi", StringComparison.OrdinalIgnoreCase) && rel.Contains('/');
@@ -297,7 +302,7 @@ namespace Day8.Launcher
             // modlet, so the XML's own paths keep working.
             var res = Path.Combine(mod.Dir, "Resources");
             if (Directory.Exists(res))
-                foreach (var f in Directory.GetFiles(res, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                foreach (var f in Files(res, SearchOption.AllDirectories))
                 {
                     var rel = "Resources/" + ModScanner.Rel(res, f);
                     var ext = Path.GetExtension(f).ToLowerInvariant();
@@ -312,7 +317,7 @@ namespace Day8.Launcher
             // back into the generated modlet's atlas under the same name.
             var atl = Path.Combine(mod.Dir, "UIAtlases");
             if (Directory.Exists(atl))
-                foreach (var f in Directory.GetFiles(atl, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                foreach (var f in Files(atl, SearchOption.AllDirectories))
                 {
                     var rel = ModScanner.Rel(atl, f);
                     var parts = rel.Split('/');
@@ -325,7 +330,7 @@ namespace Day8.Launcher
                     AssetLine(src, "UIAtlases/" + rel);
                 }
             if (assets.Length > 0) plan.Texts.Add(("content/assets.lua", assets.ToString()));
-            if (plan.Texts.All(t => !t.rel.StartsWith("content/"))) r.Problems.Add("Nothing to convert: no patches, texts or assets.");
+            if (r.Problems.Count == 0 && plan.Texts.All(t => !t.rel.StartsWith("content/"))) r.Problems.Add("Nothing to convert: no patches, texts or assets.");
             plan.Texts.Add(("resource.lua", ResourceLua(mod, r, o, legacy: false)));
             return plan;
         }
@@ -386,7 +391,7 @@ namespace Day8.Launcher
                     r.Problems.Add(tag switch
                     {
                         "csv" => $"{at}: <csv> patches have no Lua form yet. Use Legacy XML.",
-                        "conditional" => $"{at}: <conditional> blocks (checks for other mods) have no Lua form. Use Legacy XML.",
+                        "conditional" => $"{at}: <conditional> blocks (checks on the game version, other mods or settings) have no Lua form yet. Use Legacy XML.",
                         "include" => $"{at}: <include> has no Lua form. Use Legacy XML.",
                         _ => $"{at}: <{tag}> is not a patch operation the converter knows.",
                     });
@@ -634,9 +639,57 @@ namespace Day8.Launcher
             if (!string.IsNullOrWhiteSpace(o.GameVersion)) sb.Append("game_version ").Append(Lua.Str(o.GameVersion)).Append('\n');
             if (legacy) sb.Append("legacy 'xml'\n");
             else sb.Append("content_scripts { 'content/*.lua' }\n");
-            if (!string.IsNullOrWhiteSpace(mod.Website)) sb.Append("website ").Append(Lua.Str(mod.Website)).Append('\n');
             sb.Append(MarkerKey).Append(' ').Append(Lua.Str((mod.Name + " " + (mod.Version ?? "")).Trim())).Append('\n');
+            // Credits: where the resource came from, for the launcher (custom metadata, GetResourceMetadata).
+            var (license, licenseFile) = DetectLicense(mod);
+            sb.Append("source_name ").Append(Lua.Str(mod.Title ?? mod.Name)).Append('\n');
+            if (!string.IsNullOrWhiteSpace(mod.Version)) sb.Append("source_version ").Append(Lua.Str(mod.Version)).Append('\n');
+            if (!string.IsNullOrWhiteSpace(mod.Author)) sb.Append("source_author ").Append(Lua.Str(mod.Author)).Append('\n');
+            if (!string.IsNullOrWhiteSpace(mod.Website)) sb.Append("source_url ").Append(Lua.Str(mod.Website)).Append('\n');
+            sb.Append("source_license ").Append(Lua.Str(license)).Append('\n');
+            if (licenseFile != null) sb.Append("source_license_file ").Append(Lua.Str(licenseFile)).Append('\n');
+            // Whether the author agreed to share this conversion: set by whoever asked them (granted, licence, own), never guessed.
+            sb.Append("source_permission 'unknown'\n");
+            sb.Append("converted_by ").Append(Lua.Str("Day8 Launcher " + typeof(LegacyConverter).Assembly.GetName().Version?.ToString(3))).Append('\n');
+            sb.Append("converted_on ").Append(Lua.Str(DateTime.UtcNow.ToString("yyyy-MM-dd"))).Append('\n');
+            if (license == "unknown") r.Notes.Add("No licence found in the mod: ask its author before you share this resource with others.");
+            else r.Notes.Add($"Licence: {license}" + (licenseFile != null ? $" ({licenseFile}, kept next to resource.lua)." : ".") + " Check that it allows sharing a converted version.");
             return sb.ToString();
+        }
+
+        /// <summary>The mod's licence from a licence file at its top (LICENSE, LICENCE, COPYING, ...): a known name, "see FILE", or "unknown".</summary>
+        public static (string license, string file) DetectLicense(ScannedMod mod)
+        {
+            string file = null;
+            try
+            {
+                file = Directory.GetFiles(mod.Dir, "*", SearchOption.TopDirectoryOnly).Select(Path.GetFileName)
+                    .FirstOrDefault(n => Regex.IsMatch(n, @"^(licen[cs]e|copying|unlicense)([._ -].*)?$", RegexOptions.IgnoreCase));
+            }
+            catch { }
+            if (file == null) return ("unknown", null);
+            string text;
+            try { text = File.ReadAllText(Path.Combine(mod.Dir, file)); } catch { return ("see " + file, file); }
+            if (text.Length > 20000) text = text.Substring(0, 20000);
+            bool Has(string t) => text.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0;
+            string name =
+                Has("Permission is hereby granted, free of charge") || Has("MIT License") ? "MIT"
+                : Has("Apache License") && Has("Version 2.0") ? "Apache-2.0"
+                : Has("GNU LESSER GENERAL PUBLIC LICENSE") ? "LGPL"
+                : Has("GNU AFFERO GENERAL PUBLIC LICENSE") ? "AGPL-3.0"
+                : Has("GNU GENERAL PUBLIC LICENSE") && Has("Version 3") ? "GPL-3.0"
+                : Has("GNU GENERAL PUBLIC LICENSE") && Has("Version 2") ? "GPL-2.0"
+                : Has("Mozilla Public License") ? "MPL-2.0"
+                : Has("This is free and unencumbered software") ? "Unlicense"
+                : Has("Attribution-NonCommercial-ShareAlike") ? "CC-BY-NC-SA"
+                : Has("Attribution-NonCommercial-NoDerivatives") || Has("Attribution-NonCommercial-NoDerivs") ? "CC-BY-NC-ND"
+                : Has("Attribution-NonCommercial") ? "CC-BY-NC"
+                : Has("Attribution-NoDerivatives") || Has("Attribution-NoDerivs") ? "CC-BY-ND"
+                : Has("Attribution-ShareAlike") ? "CC-BY-SA"
+                : Has("Creative Commons") && Has("Attribution") ? "CC-BY"
+                : Has("CC0") ? "CC0"
+                : null;
+            return (name ?? "see " + file, file);
         }
 
         private static string Short(string s)
