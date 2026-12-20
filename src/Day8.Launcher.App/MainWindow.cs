@@ -71,6 +71,8 @@ namespace Day8.Launcher.App
         private readonly Border _errorLayer = new Border { IsVisible = false, Background = new SolidColorBrush(Color.FromArgb(200, 8, 6, 5)) };
         private readonly List<Button> _playButtons = new List<Button>();
         private string _pendingAfterWarning;
+        private List<ForumNewsItem> _news = new List<ForumNewsItem>();
+        private bool _newsLoaded;
 
         public new bool Loaded { get; private set; }
 
@@ -382,6 +384,23 @@ namespace Day8.Launcher.App
             _details.Children.Add(new TextBlock { Text = "RESOURCES", FontSize = 11, Foreground = Muted, Margin = new Thickness(0, 6, 0, 0) });
             _details.Children.Add(s.Resources?.Count > 0 ? Chips(s.Resources, Brush.Parse("#2a1d16")) : new TextBlock { Text = "none listed", Foreground = Muted });
 
+            _details.Children.Add(new TextBlock { Text = "PLAYERS", FontSize = 11, Foreground = Muted, Margin = new Thickness(0, 6, 0, 0) });
+            var playersHost = new StackPanel { Spacing = 4 };
+            _details.Children.Add(playersHost);
+            if (s.PlayerList?.Count > 0)
+            {
+                playersHost.Children.Add(Chips(s.PlayerList, Brush.Parse("#211a16")));
+            }
+            else if (s.Players == 0)
+            {
+                playersHost.Children.Add(new TextBlock { Text = "No players online", Foreground = Muted, FontSize = 12 });
+            }
+            else
+            {
+                playersHost.Children.Add(new TextBlock { Text = "Loading player list…", Foreground = Muted, FontSize = 12 });
+                _ = LoadPlayersAsync(s, playersHost);
+            }
+
             var own = Day8Profile.PlayerMods(_game).Where(m => !Day8Profile.AlwaysFromGame.Contains(m)).ToList();
             var modsText = !_settings.Day8ModsOnly
                 ? $"Your own XML mods load too ({own.Count}); mods with code (DLL) never do: the launcher asks before it starts without them."
@@ -589,7 +608,8 @@ namespace Day8.Launcher.App
 
         private void BuildHome()
         {
-            var page = new StackPanel { Spacing = 18, Margin = new Thickness(28, 22), MaxWidth = 1280, HorizontalAlignment = HorizontalAlignment.Left };
+            var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("*,380"), Margin = new Thickness(28, 22), MaxWidth = 1660, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var page = new StackPanel { Spacing = 18 };
             Day8Server Find(LauncherSettings.HistoryEntry h) => _servers.FirstOrDefault(x => x.Id == h.Id) ?? _servers.FirstOrDefault(x => x.Address == h.Address);
 
             // Continue: the last server played
@@ -684,7 +704,114 @@ namespace Day8.Launcher.App
                 tiles.Children.Add(new Border { Child = Card(c), Margin = new Thickness(0, 0, 12, 0) });
             }
             page.Children.Add(tiles);
-            _homeSlot.Content = page;
+            layout.Children.Add(page);
+
+            var newsCol = new StackPanel { Spacing = 12, Margin = new Thickness(24, 0, 0, 0) };
+            var newsHead = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            newsHead.Children.Add(Heading2("Official forum news"));
+            var openForum = new Button { Content = "Open forum  ↗", FontSize = 12, Padding = new Thickness(10, 4), VerticalAlignment = VerticalAlignment.Center };
+            openForum.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/forum/");
+            Grid.SetColumn(openForum, 1); newsHead.Children.Add(openForum);
+            newsCol.Children.Add(newsHead);
+
+            var forumLinks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var btnAnn = new Button { Content = "Announcements  ↗", FontSize = 12, Padding = new Thickness(10, 4) };
+            btnAnn.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/forum/c/announcements");
+            var btnDev = new Button { Content = "Development  ↗", FontSize = 12, Padding = new Thickness(10, 4) };
+            btnDev.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/forum/c/development");
+            forumLinks.Children.Add(btnAnn);
+            forumLinks.Children.Add(btnDev);
+            newsCol.Children.Add(forumLinks);
+
+            if (!_newsLoaded)
+            {
+                newsCol.Children.Add(Card(new TextBlock { Text = "Loading official forum news…", Foreground = Muted, FontSize = 12 }));
+            }
+            else if (_news.Count == 0)
+            {
+                var empty = new StackPanel { Spacing = 8 };
+                empty.Children.Add(new TextBlock { Text = "Forum news could not be loaded right now.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                var retryNews = new Button { Content = "Open forum  ↗", FontSize = 12 };
+                retryNews.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/forum/");
+                empty.Children.Add(retryNews);
+                newsCol.Children.Add(Card(empty));
+            }
+            else
+            {
+                foreach (var n in _news.Take(5))
+                {
+                    var card = new StackPanel { Spacing = 5 };
+                    var metaParts = new List<string>();
+                    if (!string.IsNullOrEmpty(n.Category)) metaParts.Add(n.Category.ToUpperInvariant());
+                    if (n.Updated > 0) metaParts.Add(Ago(DateTimeOffset.FromUnixTimeSeconds(n.Updated).UtcDateTime));
+                    if (n.Replies > 0) metaParts.Add(n.Replies == 1 ? "1 reply" : $"{n.Replies} replies");
+                    card.Children.Add(new TextBlock { Text = string.Join("  ·  ", metaParts), FontSize = 11, Foreground = Accent, FontWeight = FontWeight.SemiBold });
+                    card.Children.Add(new TextBlock { Text = n.Title, FontSize = 14, FontWeight = FontWeight.SemiBold, FontFamily = Heading, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
+                    if (!string.IsNullOrEmpty(n.Excerpt))
+                        card.Children.Add(new TextBlock { Text = n.Excerpt, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxLines = 3, TextTrimming = TextTrimming.WordEllipsis });
+                    var read = new Button { Content = "Read thread  ↗", FontSize = 12, Padding = new Thickness(10, 4), Margin = new Thickness(0, 4, 0, 0) };
+                    var url = n.Url;
+                    read.Click += (_, __) => OpenUrl(url);
+                    card.Children.Add(read);
+                    newsCol.Children.Add(Card(card));
+                }
+            }
+
+            Grid.SetColumn(newsCol, 1);
+            layout.Children.Add(newsCol);
+            _homeSlot.Content = layout;
+        }
+
+        private async Task LoadForumNewsAsync()
+        {
+            try
+            {
+                var items = await ForumNews.FetchAsync();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _news = items;
+                    _newsLoaded = true;
+                    if (_view == "home") BuildHome();
+                });
+            }
+            catch
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _newsLoaded = true;
+                    if (_view == "home") BuildHome();
+                });
+            }
+        }
+
+        private async Task LoadPlayersAsync(Day8Server s, StackPanel host)
+        {
+            var list = await A2s.PlayersAsync(s.Ip, s.Port, 1500);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_selected?.Id != s.Id) return;
+                host.Children.Clear();
+                if (list == null || list.Count == 0)
+                {
+                    host.Children.Add(new TextBlock { Text = s.Players > 0 ? $"{s.Players} player(s) online (details unavailable)" : "No players online", Foreground = Muted, FontSize = 12 });
+                    return;
+                }
+                var labels = new List<string>(list.Count);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var p = list[i];
+                    var dur = FormatDuration(p.durationSec);
+                    labels.Add(!string.IsNullOrWhiteSpace(p.name) ? $"{p.name} ({dur})" : $"Player #{i + 1} · {dur}");
+                }
+                host.Children.Add(Chips(labels, Brush.Parse("#211a16")));
+            });
+        }
+
+        private static string FormatDuration(int sec)
+        {
+            if (sec < 60) return $"{sec}s";
+            if (sec < 3600) return $"{sec / 60}m";
+            return $"{sec / 3600}h {(sec % 3600) / 60}m";
         }
 
         private static Control Heading2(string text) => new TextBlock { Text = text, FontSize = 18, FontWeight = FontWeight.SemiBold, FontFamily = Heading, Foreground = Fg, Margin = new Thickness(0, 6, 0, 0) };
@@ -844,6 +971,7 @@ namespace Day8.Launcher.App
             else { _setupStatus.Text = "● " + (_game.Problems.FirstOrDefault() ?? "Not ready"); _setupStatus.Foreground = Warn; }
 
             SetStatus("Loading the server list…", busyIndicator: true);
+            _ = LoadForumNewsAsync();
             try
             {
                 var list = await ServerList.FetchAsync(_settings.MasterUrl);

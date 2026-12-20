@@ -53,6 +53,7 @@ namespace Day8.Launcher
         [JsonPropertyName("contentHash")] public string ContentHash { get; set; }
         [JsonPropertyName("contentSize")] public long ContentSize { get; set; }
         [JsonPropertyName("resources")] public List<string> Resources { get; set; } = new List<string>();
+        [JsonPropertyName("playerList")] public List<string> PlayerList { get; set; } = new List<string>();
         /// <summary>How the host wants the server shown (logo, banner, background, accent colour, links); images are copies on the Day8 site.</summary>
         [JsonPropertyName("branding")] public ServerBranding Branding { get; set; } = new ServerBranding();
 
@@ -129,11 +130,78 @@ namespace Day8.Launcher
             catch { return null; }
         }
 
+        public static async Task<List<(string name, int score, int durationSec)>> PlayersAsync(string ip, int port, int timeoutMs = 1500)
+        {
+            try
+            {
+                using var udp = new UdpClient();
+                udp.Connect(IPAddress.Parse(ip), port);
+                var q = new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x55, 0xFF, 0xFF, 0xFF, 0xFF };
+                await udp.SendAsync(q, q.Length).ConfigureAwait(false);
+                var d = await Receive(udp, timeoutMs).ConfigureAwait(false);
+                if (d == null) return null;
+                if (d.Length >= 9 && d[4] == 0x41) // challenge
+                {
+                    var q2 = new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x55, d[5], d[6], d[7], d[8] };
+                    await udp.SendAsync(q2, q2.Length).ConfigureAwait(false);
+                    d = await Receive(udp, timeoutMs).ConfigureAwait(false);
+                    if (d == null) return null;
+                }
+                if (d.Length < 6 || d[4] != 0x44) return null;
+                int count = d[5];
+                int p = 6;
+                var list = new List<(string, int, int)>(count);
+                for (int i = 0; i < count && p < d.Length; i++)
+                {
+                    p++; // index byte
+                    var end = Array.IndexOf(d, (byte)0, p);
+                    if (end < 0) break;
+                    var name = Encoding.UTF8.GetString(d, p, end - p);
+                    p = end + 1;
+                    if (p + 8 > d.Length) break;
+                    int score = BitConverter.ToInt32(d, p);
+                    float dur = BitConverter.ToSingle(d, p + 4);
+                    p += 8;
+                    list.Add((name, score, Math.Max(0, (int)dur)));
+                }
+                return list;
+            }
+            catch { return null; }
+        }
+
         private static async Task<byte[]> Receive(UdpClient udp, int timeoutMs)
         {
             var t = udp.ReceiveAsync();
             if (await Task.WhenAny(t, Task.Delay(timeoutMs)).ConfigureAwait(false) != t) return null;
             return t.Result.Buffer;
+        }
+    }
+
+    public sealed class ForumNewsItem
+    {
+        [JsonPropertyName("id")] public int Id { get; set; }
+        [JsonPropertyName("title")] public string Title { get; set; }
+        [JsonPropertyName("category")] public string Category { get; set; }
+        [JsonPropertyName("slug")] public string Slug { get; set; }
+        [JsonPropertyName("author")] public string Author { get; set; }
+        [JsonPropertyName("updated")] public long Updated { get; set; }
+        [JsonPropertyName("replies")] public int Replies { get; set; }
+        [JsonPropertyName("excerpt")] public string Excerpt { get; set; }
+        [JsonPropertyName("url")] public string Url { get; set; }
+    }
+
+    public static class ForumNews
+    {
+        public const string DefaultUrl = "https://day8.steelhullstudio.nl/api/v1/news";
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+
+        static ForumNews() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Day8Launcher/0.6");
+
+        public static async Task<List<ForumNewsItem>> FetchAsync(string url = null, CancellationToken ct = default)
+        {
+            var json = await Http.GetStringAsync(url ?? DefaultUrl, ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.GetProperty("news").Deserialize<List<ForumNewsItem>>() ?? new List<ForumNewsItem>();
         }
     }
 }
