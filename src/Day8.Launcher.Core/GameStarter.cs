@@ -18,6 +18,8 @@ namespace Day8.Launcher
         public string Problem;
         /// <summary>How the game was started: "systemd-run", "setsid" or "windows".</summary>
         public string Method;
+        /// <summary>Linux with systemd: the transient user unit it runs in.</summary>
+        public string Unit;
         public List<string> LogTail = new List<string>();
     }
 
@@ -101,19 +103,40 @@ namespace Day8.Launcher
         {
             var (file, args, env) = Command(g, ip, port, userDataFolder, serverName, screenshots, loadscreenDir, extra);
             Directory.CreateDirectory(LogDir());
-            var log = Path.Combine(LogDir(), "game-start.log");
+            return StartProcess(g, file, args, env, Path.Combine(LogDir(), "game-start.log"), "day8-7dtd", "day8-launcher start");
+        }
+
+        /// <summary>
+        /// Starts a program of the game install detached from the launcher (the game, or the game as a local server) and
+        /// returns at once. Its output (on Linux Proton's too) goes to <paramref name="log"/>. <paramref name="ownEnvironment"/>:
+        /// on Windows the variables go to this process only, not to the launcher (and so not to later starts).
+        /// </summary>
+        public static StartResult StartProcess(GameInstall g, string file, List<string> args, Dictionary<string, string> env, string log, string unitPrefix, string title, bool ownEnvironment = false)
+        {
             var r = new StartResult { LogPath = log, Command = Describe(file, args) };
-            File.AppendAllText(log, $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} day8-launcher start =====\n{r.Command}\n");
+            Directory.CreateDirectory(Path.GetDirectoryName(log));
+            File.AppendAllText(log, $"\n===== {DateTime.Now:yyyy-MM-dd HH:mm:ss} {title} =====\n{r.Command}\n");
 
             ProcessStartInfo psi;
             if (GameInstall.IsWindows)
             {
-                // ShellExecute starts the game as an independent process; it is not tied to this console.
-                psi = new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = g.GameDir };
-                foreach (var a in args) psi.ArgumentList.Add(a);
-                foreach (var kv in env) Environment.SetEnvironmentVariable(kv.Key, kv.Value); // inherited by the child
+                if (ownEnvironment)
+                {
+                    // Not through the shell: these variables are for this process only. It still outlives the launcher.
+                    psi = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = g.GameDir };
+                    foreach (var a in args) psi.ArgumentList.Add(a);
+                    foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
+                }
+                else
+                {
+                    // ShellExecute starts the game as an independent process; it is not tied to this console.
+                    psi = new ProcessStartInfo(file) { UseShellExecute = true, WorkingDirectory = g.GameDir };
+                    foreach (var a in args) psi.ArgumentList.Add(a);
+                    foreach (var kv in env) Environment.SetEnvironmentVariable(kv.Key, kv.Value); // inherited by the child
+                }
                 var p = Process.Start(psi);
                 r.Pid = p?.Id ?? 0;
+                r.Method = "windows";
                 return r;
             }
 
@@ -121,7 +144,7 @@ namespace Day8.Launcher
             // not to the launcher, a terminal or a distrobox-host-exec session.
             if (SystemdRunAvailable())
             {
-                var unit = $"day8-7dtd-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+                var unit = $"{unitPrefix}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
                 var sr = new ProcessStartInfo("systemd-run") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
                 foreach (var a in new[] { "--user", $"--unit={unit}", "--collect", "--quiet", $"--working-directory={g.GameDir}",
                                           "-p", $"StandardOutput=append:{log}", "-p", $"StandardError=append:{log}" })
@@ -135,6 +158,7 @@ namespace Day8.Launcher
                 if (p.ExitCode == 0)
                 {
                     r.Method = "systemd-run";
+                    r.Unit = unit;
                     r.Pid = MainPid(unit);
                     File.AppendAllText(log, $"(started as systemd user unit {unit})\n");
                     return r;
@@ -213,11 +237,25 @@ namespace Day8.Launcher
         public static IEnumerable<int> GameProcesses()
         {
             if (GameInstall.IsWindows)
-                return Process.GetProcessesByName("7DaysToDie").Select(p => p.Id).ToList();
+            {
+                var server = LocalServer.KnownServerPid();
+                return Process.GetProcessesByName("7DaysToDie").Select(p => p.Id).Where(id => id != server).ToList();
+            }
             var list = new List<int>();
             foreach (var (pid, argv) in LinuxProcesses())
-                if (argv.Length > 0 && argv[0].EndsWith("7DaysToDie.exe", StringComparison.OrdinalIgnoreCase)) list.Add(pid);
+                if (argv.Length > 0 && argv[0].EndsWith("7DaysToDie.exe", StringComparison.OrdinalIgnoreCase) && !IsServerArgs(argv)) list.Add(pid);
             return list;
+        }
+
+        /// <summary>The game started as a dedicated server (the singleplayer server): -dedicated is its last argument.</summary>
+        internal static bool IsServerArgs(string[] argv) => argv.Any(a => a.Equals("-dedicated", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>Linux: processes of the game running as a dedicated server (from this or any other install).</summary>
+        public static IEnumerable<int> ServerProcesses()
+        {
+            if (GameInstall.IsWindows) return Enumerable.Empty<int>();
+            return LinuxProcesses().Where(p => p.argv.Length > 0 && p.argv[0].EndsWith("7DaysToDie.exe", StringComparison.OrdinalIgnoreCase) && IsServerArgs(p.argv))
+                .Select(p => p.pid).ToList();
         }
 
         /// <summary>Linux: Proton runs for this game (any `proton run .../7DaysToDie.exe`), even before the game itself appears.</summary>
@@ -225,7 +263,7 @@ namespace Day8.Launcher
         {
             if (GameInstall.IsWindows) return Enumerable.Empty<int>();
             return LinuxProcesses()
-                .Where(p => p.argv.Length >= 3 && p.argv.Any(a => a.EndsWith("/proton")) && p.argv.Contains("run") && p.argv.Any(a => a.EndsWith("7DaysToDie.exe")))
+                .Where(p => p.argv.Length >= 3 && p.argv.Any(a => a.EndsWith("/proton")) && p.argv.Contains("run") && p.argv.Any(a => a.EndsWith("7DaysToDie.exe")) && !IsServerArgs(p.argv))
                 .Select(p => p.pid).ToList();
         }
 
@@ -244,7 +282,7 @@ namespace Day8.Launcher
             }
         }
 
-        private static bool Alive(int pid)
+        internal static bool Alive(int pid)
         {
             if (!GameInstall.IsWindows) return Directory.Exists($"/proc/{pid}");
             try { return !Process.GetProcessById(pid).HasExited; } catch { return false; }

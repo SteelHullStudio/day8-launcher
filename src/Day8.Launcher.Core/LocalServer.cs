@@ -1,0 +1,487 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+
+namespace Day8.Launcher
+{
+    /// <summary>A saved singleplayer game in the Day8 profile.</summary>
+    public sealed class LocalSave
+    {
+        public string World, Game, Dir;
+        public DateTime LastPlayed;
+        public override string ToString() => $"{Game} ({World})";
+    }
+
+    /// <summary>What the player chose for a singleplayer start.</summary>
+    public sealed class LocalServerOptions
+    {
+        /// <summary>GameWorld: a world folder of the game (Navezgane, Pregen...), a generated world, or "RWG".</summary>
+        public string World = "Navezgane";
+        /// <summary>GameName: the save; an existing one is continued.</summary>
+        public string GameName = "Day8";
+        /// <summary>For RWG: the seed and the size (6144, 8192, 10240).</summary>
+        public string WorldGenSeed, WorldGenSize;
+        /// <summary>Resources the local server ensures, in order (names or [categories]).</summary>
+        public List<string> Ensure = new List<string>();
+        /// <summary>A fixed game port; 0 = the first free one from <see cref="LocalServer.FirstPort"/>.</summary>
+        public int Port;
+        /// <summary>Extra serverconfig.xml properties (difficulty and other game settings).</summary>
+        public Dictionary<string, string> Settings = new Dictionary<string, string>();
+    }
+
+    /// <summary>The running local server (singleplayer/server.json).</summary>
+    public sealed class LocalServerState
+    {
+        public int Pid { get; set; }
+        public int Port { get; set; }
+        public int ContentPort { get; set; }
+        public int TelnetPort { get; set; }
+        public string World { get; set; }
+        public string Game { get; set; }
+        public DateTime Started { get; set; }
+        public string Log { get; set; }
+        public string Method { get; set; }
+        public string Unit { get; set; }
+        public string Day8Core { get; set; }
+    }
+
+    /// <summary>
+    /// Singleplayer through the launcher (day8-core docs/SINGLEPLAYER_AND_LEGACY_MODS.md, section 1): a Day8 server on this
+    /// PC, started from the Day8 profile's game folder, with its saves, resources and settings in the Day8 profile. The
+    /// game joins it like any Day8 server: content sync, NUI, live restarts, everything the same.
+    /// </summary>
+    public static class LocalServer
+    {
+        public const int FirstPort = 26920;
+        public const string ServerName = "Day8 Singleplayer";
+        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+        private static readonly Regex GameNameRx = new Regex(@"^[A-Za-z0-9._\- ]{1,64}$");
+
+        public static string Dir() => Path.Combine(Day8Profile.DataDir(), "singleplayer");
+        public static string ResourcesDir() => Path.Combine(Dir(), "resources");
+        /// <summary>Where converted mods go: a category, so the server ensures them with one line.</summary>
+        public static string LegacyResourcesDir() => Path.Combine(ResourcesDir(), "[legacy]");
+        /// <summary>The local server's user data folder: Saves, GeneratedWorlds, serveradmin.xml.</summary>
+        public static string UserDataDir() => Path.Combine(Dir(), "userdata");
+        /// <summary>The game's user data folder for Day8 singleplayer: settings (prefs.cfg), profiles, the map per server.</summary>
+        public static string ProfileDir() => Path.Combine(Day8Profile.DataDir(), "profile");
+        public static string LogDir() => Path.Combine(Dir(), "logs");
+        public static string ConfigPath() => Path.Combine(Dir(), "serverconfig.xml");
+        public static string Day8CfgPath() => Path.Combine(Dir(), "day8.cfg");
+        public static string StatePath() => Path.Combine(Dir(), "server.json");
+        /// <summary>Resources the player switched off in the launcher (one name per line); everything else is ensured.</summary>
+        public static string OffListPath() => Path.Combine(Dir(), "resources-off.txt");
+
+        public static bool ValidGameName(string n) => n != null && GameNameRx.IsMatch(n) && n.Trim() == n;
+
+        // ------------------------------------------------------------------ worlds and saves
+
+        /// <summary>Worlds a new game can use: the game's own (Data/Worlds) and the ones generated in the Day8 profile.</summary>
+        public static List<string> Worlds(GameInstall g)
+        {
+            var list = new List<string>();
+            void Add(string dir)
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var n = Path.GetFileName(d);
+                    if (n.Equals("Empty", StringComparison.OrdinalIgnoreCase) || n.Equals("Playtesting", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (File.Exists(Path.Combine(d, "map_info.xml")) && !list.Contains(n, StringComparer.OrdinalIgnoreCase)) list.Add(n);
+                }
+            }
+            if (g?.GameDir != null) Add(Path.Combine(g.GameDir, "Data", "Worlds"));
+            Add(Path.Combine(UserDataDir(), "GeneratedWorlds"));
+            // Navezgane first: the game's own story map.
+            list.Sort((a, b) => a == "Navezgane" ? -1 : b == "Navezgane" ? 1 : string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        /// <summary>Saved games in the Day8 profile, newest first.</summary>
+        public static List<LocalSave> Saves()
+        {
+            var list = new List<LocalSave>();
+            var saves = Path.Combine(UserDataDir(), "Saves");
+            if (!Directory.Exists(saves)) return list;
+            foreach (var w in Directory.GetDirectories(saves))
+                foreach (var gdir in Directory.GetDirectories(w))
+                {
+                    var main = Path.Combine(gdir, "main.ttw");
+                    if (!File.Exists(main)) continue;
+                    var last = Directory.GetFiles(gdir, "*", SearchOption.TopDirectoryOnly).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(File.GetLastWriteTimeUtc(main)).Max();
+                    list.Add(new LocalSave { World = Path.GetFileName(w), Game = Path.GetFileName(gdir), Dir = gdir, LastPlayed = last });
+                }
+            return list.OrderByDescending(s => s.LastPlayed).ToList();
+        }
+
+        // ------------------------------------------------------------------ resources
+
+        /// <summary>Resources in the singleplayer resources folder (also inside [category] folders), with their on/off state.</summary>
+        public static List<(string name, string dir, bool on, bool converted)> Resources()
+        {
+            var off = OffList();
+            var list = new List<(string, string, bool, bool)>();
+            void Walk(string dir)
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var n = Path.GetFileName(d);
+                    if (n.EndsWith(".converting")) continue;
+                    if (n.StartsWith("[") && n.EndsWith("]")) { Walk(d); continue; }
+                    if (File.Exists(Path.Combine(d, "resource.lua")) || File.Exists(Path.Combine(d, "manifest.lua")))
+                        list.Add((n, d, !off.Contains(n), LegacyConverter.IsOwnConversion(d)));
+                }
+            }
+            Walk(ResourcesDir());
+            return list;
+        }
+
+        public static HashSet<string> OffList()
+        {
+            try { return File.Exists(OffListPath()) ? new HashSet<string>(File.ReadAllLines(OffListPath()).Select(l => l.Trim()).Where(l => l.Length > 0), StringComparer.OrdinalIgnoreCase) : new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+            catch { return new HashSet<string>(StringComparer.OrdinalIgnoreCase); }
+        }
+
+        public static void SetResourceOn(string name, bool on)
+        {
+            var off = OffList();
+            if (on) off.Remove(name); else off.Add(name);
+            Directory.CreateDirectory(Dir());
+            File.WriteAllLines(OffListPath(), off.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        }
+
+        // ------------------------------------------------------------------ configuration (pure, tested)
+
+        /// <summary>
+        /// serverconfig.xml for the local server: the game's own file (all defaults of the installed version) with the
+        /// singleplayer values set. <paramref name="template"/> is the game's serverconfig.xml text, or null.
+        /// </summary>
+        public static string ServerConfigXml(string template, LocalServerOptions o, int port, int telnetPort)
+        {
+            XDocument doc;
+            try { doc = template != null ? XDocument.Parse(template) : null; } catch { doc = null; }
+            if (doc?.Root == null) doc = new XDocument(new XElement("ServerSettings"));
+            var values = new List<(string, string)>
+            {
+                ("ServerName", ServerName),
+                ("ServerDescription", "Singleplayer world of the Day8 Launcher"),
+                ("ServerPort", port.ToString()),
+                ("ServerVisibility", "0"),                    // not in any server list
+                ("ServerPassword", ""),
+                ("ServerMaxPlayerCount", "1"),
+                ("ServerReservedSlots", "0"),
+                ("ServerAdminSlots", "0"),
+                ("ServerDisabledNetworkProtocols", "SteamNetworking"),
+                ("ServerAllowCrossplay", "false"),
+                ("EACEnabled", "false"),                      // Day8 starts the game without EasyAntiCheat
+                ("WebDashboardEnabled", "false"),
+                ("EnableMapRendering", "false"),
+                ("TelnetEnabled", "true"),                    // the launcher stops the server with "shutdown"
+                ("TelnetPort", telnetPort.ToString()),
+                ("TelnetPassword", ""),                       // no password: the game listens on 127.0.0.1 only
+                ("TerminalWindowEnabled", "false"),
+                ("PersistentPlayerProfiles", "false"),
+                ("GameWorld", o.World),
+                ("GameName", o.GameName),
+            };
+            if (o.World == "RWG")
+            {
+                values.Add(("WorldGenSeed", string.IsNullOrWhiteSpace(o.WorldGenSeed) ? o.GameName : o.WorldGenSeed));
+                values.Add(("WorldGenSize", string.IsNullOrWhiteSpace(o.WorldGenSize) ? "6144" : o.WorldGenSize));
+            }
+            foreach (var kv in o.Settings) values.Add((kv.Key, kv.Value));
+            foreach (var (name, value) in values)
+            {
+                var el = doc.Root.Elements("property").FirstOrDefault(e => (string)e.Attribute("name") == name);
+                if (el == null) doc.Root.Add(el = new XElement("property", new XAttribute("name", name), new XAttribute("value", value)));
+                else el.SetAttributeValue("value", value);
+            }
+            // UserDataFolder comes from the command line (-UserDataFolder): a value here would compete with it.
+            doc.Root.Elements("property").Where(e => (string)e.Attribute("name") == "UserDataFolder").Remove();
+            return "<?xml version=\"1.0\"?>\n" + doc.Root.ToString();
+        }
+
+        /// <summary>day8.cfg of the local server.</summary>
+        public static string Day8Cfg(IEnumerable<string> ensure)
+        {
+            var sb = new StringBuilder();
+            sb.Append("# Written by the Day8 Launcher before every singleplayer start; changes here are replaced.\n");
+            sb.Append("# Put resources in the resources folder next to this file; switch them on or off in the launcher.\n");
+            sb.Append("sv_hostname \"").Append(ServerName).Append("\"\n");
+            sb.Append("sv_listed false\n");
+            sb.Append("day8_singleplayer true\n");
+            sb.Append("day8_version off\n");
+            sb.Append("day8_syncMods false\n");
+            sb.Append("day8_channel stable\n");
+            foreach (var e in ensure ?? Enumerable.Empty<string>()) sb.Append("ensure ").Append(e).Append('\n');
+            return sb.ToString();
+        }
+
+        /// <summary>The resources the local server ensures: every resource in the folder that is not switched off, in folder order.</summary>
+        public static List<string> EnsureList() => Resources().Where(r => r.on).Select(r => r.name).ToList();
+
+        /// <summary>The game's command line for the local server (without the program itself).</summary>
+        public static List<string> ServerArguments(string logFile, string configFile, string userDataDir) => new List<string>
+        {
+            "-logfile", GameStarter.GamePath(logFile),
+            "-quit", "-batchmode", "-nographics",
+            "-configfile=" + GameStarter.GamePath(configFile),
+            "-UserDataFolder=" + GameStarter.GamePath(userDataDir),
+            "-dedicated",   // must be last (the game's own startdedicated.bat)
+        };
+
+        /// <summary>The game's arguments that put its settings and saves in the Day8 profile.</summary>
+        public static List<string> ProfileArguments() => new List<string> { "-UserDataFolder=" + GameStarter.GamePath(ProfileDir()), "-PlayerPrefsFile=true" };
+
+        // ------------------------------------------------------------------ ports
+
+        /// <summary>The first port P (from <paramref name="first"/>, steps of 10) with P..P+3 free on UDP and P, P+1, P+9 free on TCP.</summary>
+        public static (int game, int content, int telnet) PickPorts(int first = FirstPort)
+        {
+            for (int p = first; p < first + 400; p += 10)
+            {
+                if (Enumerable.Range(p, 4).All(UdpFree) && TcpFree(p) && TcpFree(p + 1) && TcpFree(p + 9))
+                    return (p, p + 1, p + 9);
+            }
+            throw new Exception($"no free ports for the local server between {first} and {first + 400}");
+        }
+
+        private static bool TcpFree(int port)
+        {
+            try { var l = new TcpListener(IPAddress.Any, port); l.Start(); l.Stop(); return true; }
+            catch { return false; }
+        }
+
+        private static bool UdpFree(int port)
+        {
+            try { using var u = new UdpClient(new IPEndPoint(IPAddress.Any, port)); return true; }
+            catch { return false; }
+        }
+
+        // ------------------------------------------------------------------ running
+
+        /// <summary>The running local server, or null (a stale server.json from a crash is removed).</summary>
+        public static LocalServerState Running()
+        {
+            var s = ReadState();
+            if (s == null) return null;
+            if (s.Pid > 0 && GameStarter.Alive(s.Pid) && (GameInstall.IsWindows || GameStarter.ServerProcesses().Any() || s.Method == "systemd-run")) return s;
+            if (!GameInstall.IsWindows && GameStarter.ServerProcesses().Any()) return s;   // Proton: the pid is the wrapper, the server may still run
+            try { File.Delete(StatePath()); } catch { }
+            return null;
+        }
+
+        /// <summary>Windows: the pid of the local server, so it does not count as "the game is already running".</summary>
+        public static int KnownServerPid() => ReadState()?.Pid ?? 0;
+
+        private static LocalServerState ReadState()
+        {
+            try { return File.Exists(StatePath()) ? JsonSerializer.Deserialize<LocalServerState>(File.ReadAllText(StatePath())) : null; }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Writes serverconfig.xml and day8.cfg and starts the local server detached. <paramref name="shadow"/> is the Day8
+        /// profile's game folder (Day8Profile.Prepare): the server loads the same Day8Core as the game.
+        /// </summary>
+        public static LocalServerState Start(GameInstall real, GameInstall shadow, LocalServerOptions o, string day8CoreVersion)
+        {
+            if (!ValidGameName(o.GameName)) throw new Exception("a game name may have letters, digits, spaces, dots, dashes and underscores");
+            Directory.CreateDirectory(Dir());
+            Directory.CreateDirectory(ResourcesDir());
+            Directory.CreateDirectory(UserDataDir());
+            Directory.CreateDirectory(LogDir());
+            var (port, content, telnet) = o.Port > 0 ? (o.Port, o.Port + 1, o.Port + 9) : PickPorts();
+            string template = null;
+            try { var t = Path.Combine(real.GameDir, "serverconfig.xml"); if (File.Exists(t)) template = File.ReadAllText(t); } catch { }
+            File.WriteAllText(ConfigPath(), ServerConfigXml(template, o, port, telnet));
+            File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure));
+            foreach (var old in Directory.GetFiles(LogDir(), "server-*.log").OrderByDescending(f => f).Skip(9)) { try { File.Delete(old); } catch { } }
+            var log = Path.Combine(LogDir(), $"server-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+
+            var env = new Dictionary<string, string>
+            {
+                ["SteamAppId"] = SteamLocator.AppId,
+                ["SteamGameId"] = SteamLocator.AppId,
+                // Day8Core: resources/ here, day8.cfg and day8data/ next to it (as the game sees the path).
+                ["DAY8_RESOURCES"] = GameStarter.GamePath(ResourcesDir()),
+            };
+            var args = ServerArguments(log, ConfigPath(), UserDataDir());
+            string file;
+            if (GameInstall.IsWindows) file = shadow.GameExe;
+            else
+            {
+                if (shadow.ProtonPath == null) throw new InvalidOperationException("Proton was not found");
+                file = shadow.ProtonPath;
+                args.InsertRange(0, new[] { "run", shadow.GameExe });
+                env["STEAM_COMPAT_DATA_PATH"] = shadow.CompatDataPath;
+                env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = shadow.SteamRoot;
+            }
+            var r = GameStarter.StartProcess(shadow, file, args, env, Path.Combine(LogDir(), "server-start.log"), "day8-local-server", "day8-launcher singleplayer server", ownEnvironment: true);
+            var state = new LocalServerState
+            {
+                Pid = r.Pid, Port = port, ContentPort = content, TelnetPort = telnet, World = o.World, Game = o.GameName,
+                Started = DateTime.UtcNow, Log = log, Method = r.Method, Unit = r.Unit, Day8Core = day8CoreVersion,
+            };
+            File.WriteAllText(StatePath(), JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
+            LauncherLog.Write($"singleplayer: server started ({r.Method}, pid {r.Pid}), port {port}, world {o.World}/{o.GameName}, log {log}");
+            return state;
+        }
+
+        /// <summary>The server as a Day8 server entry, for the content sync and the join.</summary>
+        public static Day8Server AsServer(LocalServerState s) => new Day8Server
+        {
+            Id = "local", Name = ServerName, Ip = "127.0.0.1", Port = s.Port, Day8Version = s.Day8Core,
+            ContentUrl = $"http://127.0.0.1:{s.ContentPort}/day8/", World = s.World,
+        };
+
+        /// <summary>
+        /// Waits until the server's content manifest answers: Day8Core serves it once the world is loaded and the resources
+        /// have started. <paramref name="stage"/> gets the server log's latest step. False (with a reason) when the server
+        /// stopped or the time ran out.
+        /// </summary>
+        public static async Task<(bool ok, string why)> WaitReady(LocalServerState s, TimeSpan timeout, Action<string> stage = null, CancellationToken ct = default)
+        {
+            var until = DateTime.UtcNow + timeout;
+            var url = $"http://127.0.0.1:{s.ContentPort}/day8/manifest.json";
+            string last = null;
+            var gone = 0;
+            while (DateTime.UtcNow < until)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
+                    if ((int)resp.StatusCode == 200) return (true, null);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+                var step = Stage(s.Log);
+                if (step != null && step != last) { last = step; stage?.Invoke(step); }
+                var fatal = Fatal(s.Log);
+                if (fatal != null) return (false, fatal);
+                gone = Running() == null ? gone + 1 : 0;
+                if (gone >= 3) return (false, "the server stopped while starting" + (last != null ? $" (last step: {last})" : ""));
+                await Task.Delay(2000, ct).ConfigureAwait(false);
+            }
+            return (false, $"the server was not ready after {timeout.TotalMinutes:0} minutes" + (last != null ? $" (last step: {last})" : ""));
+        }
+
+        /// <summary>The latest recognisable step in the server log, in words for the player.</summary>
+        public static string Stage(string log)
+        {
+            var lines = Tail(log, 400);
+            for (int i = lines.Count - 1; i >= 0; i--)
+            {
+                var l = lines[i];
+                if (l.Contains("StartGame done")) return "the world is ready";
+                if (l.Contains("[Day8] content")) return "Day8 resources";
+                if (l.Contains("WorldGenerator") || l.Contains("RWG")) return "generating the world (this takes several minutes the first time)";
+                if (l.Contains("Loading world") || l.Contains("World.Load")) return "loading the world";
+                if (l.Contains("[MODS]")) return "loading Day8";
+                if (l.Contains("Loading config") || l.Contains("XML loader")) return "reading the game's configuration";
+            }
+            return lines.Count > 0 ? "starting" : null;
+        }
+
+        /// <summary>A line that means the server will not come up (a port taken, a bad config), or null.</summary>
+        public static string Fatal(string log)
+        {
+            foreach (var l in Tail(log, 400))
+            {
+                if (l.Contains("No server config file loaded")) return "the server could not read its configuration";
+                if (l.Contains("GameName is empty or contains invalid characters")) return "the game name has characters the game does not allow";
+                if (l.Contains("Address already in use") || l.Contains("Only one usage of each socket address")) return "a port of the local server is in use by another program";
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Stops the local server: "shutdown" over its telnet port (the game saves and quits), then waits; the process is
+        /// killed only when it has not ended after <paramref name="grace"/>.
+        /// </summary>
+        public static async Task<bool> StopAsync(LocalServerState s, TimeSpan grace, Action<string> status = null)
+        {
+            if (s == null) return true;
+            status?.Invoke("Saving and stopping the singleplayer server…");
+            try
+            {
+                using var tcp = new TcpClient();
+                var connect = tcp.ConnectAsync("127.0.0.1", s.TelnetPort);
+                if (await Task.WhenAny(connect, Task.Delay(3000)).ConfigureAwait(false) == connect && tcp.Connected)
+                {
+                    var stream = tcp.GetStream();
+                    await Task.Delay(500).ConfigureAwait(false);   // the greeting
+                    var cmd = Encoding.ASCII.GetBytes("shutdown\r\n");
+                    await stream.WriteAsync(cmd, 0, cmd.Length).ConfigureAwait(false);
+                    await stream.FlushAsync().ConfigureAwait(false);
+                    LauncherLog.Write("singleplayer: shutdown sent to the local server");
+                }
+            }
+            catch (Exception e) { LauncherLog.Write("singleplayer: telnet shutdown failed: " + e.Message); }
+            var until = DateTime.UtcNow + grace;
+            while (DateTime.UtcNow < until)
+            {
+                if (Running() == null) return true;
+                await Task.Delay(1000).ConfigureAwait(false);
+            }
+            status?.Invoke("The singleplayer server does not stop by itself; ending it…");
+            Kill(s);
+            await Task.Delay(2000).ConfigureAwait(false);
+            return Running() == null;
+        }
+
+        /// <summary>Ends the server process (and on Linux its Proton unit or process group).</summary>
+        public static void Kill(LocalServerState s)
+        {
+            LauncherLog.Write($"singleplayer: killing the local server (pid {s.Pid}, {s.Method})");
+            try
+            {
+                if (GameInstall.IsWindows) { try { Process.GetProcessById(s.Pid).Kill(true); } catch { } }
+                else if (!string.IsNullOrEmpty(s.Unit)) Run("systemctl", "--user", "stop", s.Unit);
+                else
+                {
+                    if (s.Pid > 0) Run("kill", "-TERM", "-" + s.Pid);
+                    foreach (var pid in GameStarter.ServerProcesses()) Run("kill", "-TERM", pid.ToString());
+                }
+            }
+            catch (Exception e) { LauncherLog.Write("singleplayer: kill failed: " + e.Message); }
+            try { File.Delete(StatePath()); } catch { }
+        }
+
+        private static void Run(string file, params string[] args)
+        {
+            var psi = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi);
+            p?.WaitForExit(10000);
+        }
+
+        internal static List<string> Tail(string file, int lines)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return new List<string>();
+                using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var start = Math.Max(0, fs.Length - 256 * 1024);
+                fs.Seek(start, SeekOrigin.Begin);
+                using var sr = new StreamReader(fs);
+                var all = sr.ReadToEnd().Split('\n');
+                return all.Skip(Math.Max(0, all.Length - lines)).Select(l => l.TrimEnd('\r')).ToList();
+            }
+            catch { return new List<string>(); }
+        }
+    }
+}

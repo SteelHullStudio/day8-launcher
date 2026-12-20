@@ -50,6 +50,15 @@ namespace Day8.Launcher
         /// <summary>Makes sure the cached Day8Core release is current (download + SHA-256 check). Returns its folder.</summary>
         public static async Task<(string dir, string version)> EnsureDay8Core(Action<string> status = null, string wantedVersion = null, string serverChannel = null)
         {
+            // Development: DAY8_CORE_DIR points at a Day8Core folder built locally (with its ModInfo.xml) instead of a release.
+            var dev = Environment.GetEnvironmentVariable("DAY8_CORE_DIR");
+            if (!string.IsNullOrEmpty(dev) && File.Exists(Path.Combine(dev, "ModInfo.xml")))
+            {
+                var v = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(dev, "ModInfo.xml")), "Version value=\"([^\"]+)\"").Groups[1].Value;
+                status?.Invoke($"Using the local Day8Core build in {dev} (DAY8_CORE_DIR)");
+                LauncherLog.Write($"Day8Core: local build {v} from {dev} (DAY8_CORE_DIR)");
+                return (Path.GetFullPath(dev), Normalize(v) ?? "dev");
+            }
             Directory.CreateDirectory(ModCacheDir());
             wantedVersion = Normalize(wantedVersion);
             string json;
