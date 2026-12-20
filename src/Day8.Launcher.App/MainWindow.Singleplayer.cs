@@ -153,14 +153,35 @@ namespace Day8.Launcher.App
                 Text = "Day8 does not load mods from the game's Mods folder. XML mods can be converted into Day8 resources: to Lua (recommended: a full port to Day8's Lua content API) or to Legacy XML (the mod's own files, unchanged). The original mod is never changed. Mods with code (DLL) are never loaded with Day8.",
                 Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
             });
+            page.Children.Add(new TextBlock
+            {
+                Text = "Never delete the game's built-in base mods (such as 0_TFP_Harmony) from the game's Mods folder.",
+                Foreground = Warn, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
+            });
             var mods = ModScanner.PlayerMods(g).Concat(_addedMods).Where(m => m.Kind != ModKind.Game && m.Kind != ModKind.Empty).ToList();
             var modList = new StackPanel { Spacing = 6 };
             if (mods.Count == 0) modList.Children.Add(new TextBlock { Text = "No mods found in your game's Mods folders.", Foreground = Muted });
             var converted = new HashSet<string>(res.Where(r => r.converted).Select(r => r.name), StringComparer.OrdinalIgnoreCase);
             foreach (var m in mods) modList.Children.Add(ModRow(m, converted.Contains(LegacyConverter.ResourceName(m))));
-            var add = new Button { Content = "Add a mod (folder or zip)…" };
+            var modActions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+            var add = new Button { Content = "Add a mod (folder or zip)…", Margin = new Thickness(0, 0, 8, 6) };
             add.Click += async (_, __) => await AddMod();
-            modList.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0), Children = { add } });
+            modActions.Children.Add(add);
+            var gameModsDir = g.GameDir != null ? Path.Combine(g.GameDir, "Mods") : null;
+            if (!string.IsNullOrEmpty(gameModsDir) && Directory.Exists(gameModsDir))
+            {
+                var openGameMods = new Button { Content = "Open game Mods folder", Margin = new Thickness(0, 0, 8, 6) };
+                openGameMods.Click += (_, __) => OpenFolder(gameModsDir);
+                modActions.Children.Add(openGameMods);
+            }
+            var userModsDir = ModScanner.UserDataModsDir(g);
+            if (!string.IsNullOrEmpty(userModsDir) && Directory.Exists(userModsDir))
+            {
+                var openUserMods = new Button { Content = "Open AppData Mods folder", Margin = new Thickness(0, 0, 8, 6) };
+                openUserMods.Click += (_, __) => OpenFolder(userModsDir);
+                modActions.Children.Add(openUserMods);
+            }
+            modList.Children.Add(modActions);
             page.Children.Add(modList);
             return new ScrollViewer { Content = page };
         }
