@@ -222,6 +222,8 @@ namespace Day8.Launcher
             sb.Append("sv_hostname \"").Append(ServerName).Append("\"\n");
             sb.Append("sv_listed false\n");
             sb.Append("day8_singleplayer true\n");
+            // Normal 7 Days to Die (zombies, loot, traders); a resource can still set its own game mode.
+            sb.Append("day8_gameMode vanilla\n");
             sb.Append("day8_version off\n");
             sb.Append("day8_syncMods false\n");
             sb.Append("day8_channel stable\n");
@@ -277,10 +279,30 @@ namespace Day8.Launcher
         {
             var s = ReadState();
             if (s == null) return null;
-            if (s.Pid > 0 && GameStarter.Alive(s.Pid) && (GameInstall.IsWindows || GameStarter.ServerProcesses().Any() || s.Method == "systemd-run")) return s;
-            if (!GameInstall.IsWindows && GameStarter.ServerProcesses().Any()) return s;   // Proton: the pid is the wrapper, the server may still run
+            bool alive;
+            // A systemd unit knows best whether its processes still run (also when the launcher cannot see them).
+            if (!string.IsNullOrEmpty(s.Unit)) alive = UnitActive(s.Unit);
+            else if (GameInstall.IsWindows) alive = s.Pid > 0 && GameStarter.Alive(s.Pid);
+            // Proton: the pid is the wrapper; the server itself may still run.
+            else alive = (s.Pid > 0 && GameStarter.Alive(s.Pid)) || GameStarter.ServerProcesses().Any();
+            if (alive) return s;
             try { File.Delete(StatePath()); } catch { }
             return null;
+        }
+
+        /// <summary>True while the systemd user unit runs. When systemd cannot be asked: true (never stop a server on a guess).</summary>
+        private static bool UnitActive(string unit)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("systemctl") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                foreach (var a in new[] { "--user", "is-active", unit }) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi);
+                var o = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit(5000);
+                return o == "active" || o == "activating" || o == "reloading" || o == "deactivating";
+            }
+            catch { return true; }
         }
 
         /// <summary>Windows: the pid of the local server, so it does not count as "the game is already running".</summary>
