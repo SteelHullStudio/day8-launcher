@@ -1257,7 +1257,7 @@ namespace Day8.Launcher.App
                                     : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
                             var frac = p.Fraction;
                             Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = text; SetStatus(text, busyIndicator: true); });
-                        }); }
+                        }, gameDir: _game.GameDir); }
                         catch (Exception e)
                         {
                             throw new LaunchFailure("server", "The server's files could not be downloaded", e.Message,
@@ -1272,6 +1272,7 @@ namespace Day8.Launcher.App
                         _filesBar.Value = 1;
                         _filesText.Text = $"Up to date: {sync.Packs} pack(s), {ContentSync.FormatSize(sync.TotalBytes)}" +
                                           (sync.World != null ? $", the world {sync.World} included" : "") +
+                                          (sync.WorldCheck != null && sync.WorldSame ? $" {sync.WorldCheck}." : "") +
                                           (sync.DownloadedBytes > 0 ? $" ({ContentSync.FormatSize(sync.DownloadedBytes)} downloaded now)." : ".") +
                                           (sync.DemandFiles > sync.DemandCached ? $" {ContentSync.FormatSize(sync.DemandBytes)} of models come in the game when they are needed." : "");
                         // The cache stays under its limit (the least recently used files go; this server's join files stay).

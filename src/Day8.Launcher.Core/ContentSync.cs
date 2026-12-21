@@ -50,6 +50,16 @@ namespace Day8.Launcher
         [JsonPropertyName("format")] public int Format { get; set; }
         [JsonPropertyName("packs")] public List<ContentPackInfo> Packs { get; set; } = new List<ContentPackInfo>();
         [JsonPropertyName("skipped")] public List<ContentSkippedInfo> Skipped { get; set; } = new List<ContentSkippedInfo>();
+        /// <summary>The server's world when the game ships it (Day8Core 0.7.210+): checked against the player's copy, fetched only when it differs.</summary>
+        [JsonPropertyName("builtInWorld")] public BuiltInWorldInfo BuiltInWorld { get; set; }
+    }
+
+    /// <summary>A world every player has from the game (Navezgane, the game's pregenerated worlds), as the server has it.</summary>
+    public sealed class BuiltInWorldInfo
+    {
+        [JsonPropertyName("name")] public string Name { get; set; }
+        /// <summary>The files the game checks, by name in the world's folder, with size and SHA-256 (downloadable by hash).</summary>
+        [JsonPropertyName("files")] public List<ContentFileInfo> Files { get; set; } = new List<ContentFileInfo>();
     }
 
     public sealed class SyncProgress
@@ -70,6 +80,13 @@ namespace Day8.Launcher
         public int Packs;
         /// <summary>The server's world that came with the files (the game finds it in Mods/Day8World/Worlds and does not download it), or null.</summary>
         public string World;
+        /// <summary>
+        /// The check of a world the game ships against the server's (Navezgane, …), in words for the player, or null when the
+        /// server's world is not one of those: the same as the server's, or how many files differ (then the server's copy came).
+        /// </summary>
+        public string WorldCheck;
+        /// <summary>True when the player's own copy of the server's built-in world matched it file for file.</summary>
+        public bool WorldSame;
         /// <summary>Folder with the content resources and content-order.txt (null when the server has none).</summary>
         public string ContentDir;
         public List<string> ContentResources = new List<string>();
@@ -134,11 +151,12 @@ namespace Day8.Launcher
         /// with the new file list by itself instead of failing: up to three more rounds, waiting for the
         /// server list to report the new list.
         /// </summary>
-        public static async Task<SyncResult> SyncAsync(Day8Server server, Action<SyncProgress> progress = null, CancellationToken ct = default)
+        /// <param name="gameDir">The game's folder: a world the game ships is checked against its copy there (null: not checked; the game checks it itself).</param>
+        public static async Task<SyncResult> SyncAsync(Day8Server server, Action<SyncProgress> progress = null, CancellationToken ct = default, string gameDir = null)
         {
             for (int round = 1; ; round++)
             {
-                try { return await SyncOnce(server, progress, ct).ConfigureAwait(false); }
+                try { return await SyncOnce(server, progress, ct, gameDir).ConfigureAwait(false); }
                 catch (StaleContentException) when (round < 4 && !ct.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(round == 1 ? 3 : 15), ct).ConfigureAwait(false);
@@ -152,7 +170,7 @@ namespace Day8.Launcher
             }
         }
 
-        private static async Task<SyncResult> SyncOnce(Day8Server server, Action<SyncProgress> progress, CancellationToken ct)
+        private static async Task<SyncResult> SyncOnce(Day8Server server, Action<SyncProgress> progress, CancellationToken ct, string gameDir = null)
         {
             var result = new SyncResult();
             if (string.IsNullOrEmpty(server.ContentUrl)) return result;
@@ -175,6 +193,29 @@ namespace Day8.Launcher
                 {
                     if (!SafeRelPath(f.Path)) throw new Exception($"refused file path '{p.Name}/{f.Path}'");
                     if (f.Sha256 == null || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit)) throw new Exception($"bad hash for '{p.Name}/{f.Path}'");
+                }
+            }
+
+            // 0. A world the game ships (Navezgane, …): the player's own copy is checked against the server's files. Only when it
+            //    differs does the server's copy come, as the mod Day8World, which the game finds before its own copy. The game
+            //    checks the world again itself, so nothing here can make it use a wrong one.
+            if (manifest.BuiltInWorld?.Files?.Count > 0)
+            {
+                var bw = manifest.BuiltInWorld;
+                if (!SafeWorldName(bw.Name) || bw.Files.Any(f => !SafeRelPath(f.Path) || f.Path.Contains('/') || f.Sha256 == null || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit)))
+                    throw new Exception($"refused world '{bw.Name}'");
+                if (manifest.Packs.Any(p => p.Name == WorldPackName)) { }   // a server that sends its world anyway: that one is used
+                else if (string.IsNullOrEmpty(gameDir)) result.WorldCheck = $"{bw.Name}: not checked here (the game folder is not known); the game checks it itself";
+                else
+                {
+                    var local = Path.Combine(gameDir, "Data", "Worlds", bw.Name);
+                    var differ = await Task.Run(() => bw.Files.Where(f => !LocalMatches(Path.Combine(local, f.Path), f.Size, f.Sha256)).Select(f => f.Path).ToList(), ct).ConfigureAwait(false);
+                    if (differ.Count == 0) { result.WorldCheck = $"{bw.Name}: the same as the server's"; result.WorldSame = true; }
+                    else
+                    {
+                        result.WorldCheck = $"{bw.Name}: {differ.Count} of {bw.Files.Count} file(s) differ from the server's ({string.Join(", ", differ.Take(3))}{(differ.Count > 3 ? ", …" : "")}); the server's copy comes with its files";
+                        manifest.Packs.Add(BuiltInWorldPack(bw));
+                    }
                 }
             }
 
@@ -371,6 +412,87 @@ namespace Day8.Launcher
 
         /// <summary>The pack a server's world comes in (Day8Core's ContentManifest.WorldPackName).</summary>
         public const string WorldPackName = "Day8World";
+
+        /// <summary>A world name that is safe as one folder name on every system (Day8Core's ContentManifest.SafeWorldName).</summary>
+        public static bool SafeWorldName(string name) =>
+            !string.IsNullOrWhiteSpace(name) && name.Length <= 100 && name.Trim() == name && name != "." && name != ".."
+            && name.IndexOfAny(new[] { '/', '\\', ':', '*', '?', '"', '<', '>', '|' }) < 0 && name.All(c => c >= ' ');
+
+        /// <summary>
+        /// The server's copy of a built-in world as the pack Day8World: a ModInfo.xml (made here, kept in the cache by its hash
+        /// like any file) and Worlds/&lt;name&gt;/&lt;file&gt;, downloaded by hash.
+        /// </summary>
+        private static ContentPackInfo BuiltInWorldPack(BuiltInWorldInfo bw)
+        {
+            var w = System.Security.SecurityElement.Escape(bw.Name);
+            var xml = System.Text.Encoding.UTF8.GetBytes("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<xml>\n" +
+                $"  <Name value=\"{WorldPackName}\" />\n  <DisplayName value=\"Day8: the server's world ({w})\" />\n  <Version value=\"1.0.0\" />\n" +
+                $"  <Description value=\"The server's copy of {w}: yours differs from it. The Day8 Launcher downloaded it with the server's files.\" />\n" +
+                "  <Author value=\"Day8\" />\n  <Website value=\"https://day8.steelhullstudio.nl\" />\n</xml>\n");
+            var sha = Convert.ToHexString(SHA256.HashData(xml)).ToLowerInvariant();
+            var at = CachePath(sha);
+            if (!File.Exists(at) || new FileInfo(at).Length != xml.Length)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(at));
+                File.WriteAllBytes(at, xml);
+            }
+            var pack = new ContentPackInfo { Name = WorldPackName, Kind = "mod" };
+            pack.Files.Add(new ContentFileInfo { Path = "ModInfo.xml", Size = xml.Length, Sha256 = sha });
+            foreach (var f in bw.Files) pack.Files.Add(new ContentFileInfo { Path = "Worlds/" + bw.Name + "/" + f.Path, Size = f.Size, Sha256 = f.Sha256.ToLowerInvariant() });
+            return pack;
+        }
+
+        private static readonly object LocalHashLock = new object();
+        private static Dictionary<string, (long size, long ticks, string sha)> _localHashes;
+        private static string LocalHashFile() => Path.Combine(Root, "local-hashes.txt");
+
+        /// <summary>The player's own file has this size and SHA-256 (hashed once; kept with its size and time, like the game's own check).</summary>
+        internal static bool LocalMatches(string path, long size, string sha)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length != size) return false;
+                return string.Equals(LocalSha(fi), sha, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private static string LocalSha(FileInfo fi)
+        {
+            var ticks = fi.LastWriteTimeUtc.Ticks;
+            lock (LocalHashLock)
+            {
+                if (_localHashes == null)
+                {
+                    _localHashes = new Dictionary<string, (long, long, string)>(StringComparer.Ordinal);
+                    try
+                    {
+                        if (File.Exists(LocalHashFile()))
+                            foreach (var line in File.ReadAllLines(LocalHashFile()))
+                            {
+                                var p = line.Split('\t');
+                                if (p.Length == 4 && long.TryParse(p[1], out var sz) && long.TryParse(p[2], out var tk)) _localHashes[p[3]] = (sz, tk, p[0]);
+                            }
+                    }
+                    catch { }
+                }
+                if (_localHashes.TryGetValue(fi.FullName, out var e) && e.size == fi.Length && e.ticks == ticks) return e.sha;
+            }
+            string sha;
+            using (var s = fi.OpenRead()) sha = Convert.ToHexString(SHA256.HashData(s)).ToLowerInvariant();
+            lock (LocalHashLock)
+            {
+                _localHashes[fi.FullName] = (fi.Length, ticks, sha);
+                try
+                {
+                    Directory.CreateDirectory(Root);
+                    File.WriteAllLines(LocalHashFile(), _localHashes.Select(kv => $"{kv.Value.sha}\t{kv.Value.size}\t{kv.Value.ticks}\t{kv.Key}"));
+                }
+                catch { }
+            }
+            return sha;
+        }
 
         /// <summary>The world's name in a world pack (its files are Worlds/&lt;name&gt;/…), or null.</summary>
         public static string WorldName(ContentPackInfo pack)

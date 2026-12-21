@@ -67,7 +67,10 @@ files of the server you join. Settings → Storage shows how much is kept and ca
 
 A server's world comes with its files too, when the game does not ship it (an RWG world or a custom map; Day8Core
 0.7.209+): compressed, cached, and linked into the game as the mod `Day8World`. The game finds it there and does not
-download it itself, which it would do at the loading screen at 512 KiB/s at most (about 5 minutes for an 8k world).
+download it itself, which it would do at the loading screen at 512 KiB/s at most (about 5 minutes for an 8k world). A
+world every player has from the game (Navezgane, the pregenerated worlds) is checked instead: the launcher compares
+your copy with the server's before the start ("Navezgane: the same as the server's"), and only when a file differs
+does the server's copy come, the same way. Your own game files are never changed.
 
 A server with a password (the padlock in the list) asks for it before anything is downloaded or started. The launcher
 checks it with the server (a one-time nonce and a proof; the password itself is not sent), remembers it on this PC if

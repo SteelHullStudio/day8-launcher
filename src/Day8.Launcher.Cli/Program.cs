@@ -209,7 +209,7 @@ internal static class Program
         {
             // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
             var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, server?.Day8Version, server?.Channel);
-            content = server == null || dryRun ? new SyncResult() : await SyncWithConsole(server);
+            content = server == null || dryRun ? new SyncResult() : await SyncWithConsole(server, g.GameDir);
             var modDirs = new List<string>(content.ModDirs);
             if (allMods && g.GameDir != null)
                 modDirs.AddRange(ModScanner.ScanModsFolder(System.IO.Path.Combine(g.GameDir, "Mods"), "game").Where(m => m.Kind == ModKind.Xml || m.Kind == ModKind.Code).Select(m => m.Dir));
@@ -386,12 +386,12 @@ internal static class Program
     private static async Task<int> Sync(string id)
     {
         var s = (await ServerList.FetchAsync()).FirstOrDefault(x => x.Id == id) ?? throw new Exception($"no server with id {id}");
-        var r = await SyncWithConsole(s);
+        var r = await SyncWithConsole(s, SteamLocator.Find().GameDir);
         Console.WriteLine($"{r.Packs} pack(s): {string.Join(", ", r.ModDirs.Select(System.IO.Path.GetFileName))}");
         return 0;
     }
 
-    private static async Task<SyncResult> SyncWithConsole(Day8Server s)
+    private static async Task<SyncResult> SyncWithConsole(Day8Server s, string gameDir = null)
     {
         if (string.IsNullOrEmpty(s.ContentUrl)) { Console.WriteLine("This server has no files to download."); return new SyncResult(); }
         Console.WriteLine($"Checking the server's files ({ContentSync.FormatSize(s.ContentSize)})…");
@@ -402,7 +402,8 @@ internal static class Program
             if ((DateTime.UtcNow - last).TotalMilliseconds < 1000 && p.DoneFiles < p.TotalFiles) return;
             last = DateTime.UtcNow;
             Console.WriteLine($"  {p.DoneFiles}/{p.TotalFiles} files, {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.Fraction:P0})");
-        });
+        }, gameDir: gameDir);
+        if (r.WorldCheck != null) Console.WriteLine("World check: " + r.WorldCheck + ".");
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");
         if (r.World != null) Console.WriteLine($"World: {r.World} came with the files (the game finds it and does not download it).");
