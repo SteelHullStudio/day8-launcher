@@ -29,6 +29,8 @@ namespace Day8.Launcher
         public List<string> Favorites { get; set; } = new List<string>();
         /// <summary>Servers the player joined, newest first.</summary>
         public List<HistoryEntry> History { get; set; } = new List<HistoryEntry>();
+        /// <summary>Server passwords the player asked the launcher to remember, by server id (this file is the player's own).</summary>
+        public Dictionary<string, string> Passwords { get; set; } = new Dictionary<string, string>();
 
         public sealed class HistoryEntry
         {

@@ -57,6 +57,8 @@ namespace Day8.Launcher
         public long DoneBytes, TotalBytes, DownloadBytes;
         public int DoneFiles, TotalFiles;
         public string Current;
+        /// <summary>The server's world, when this download includes it (Day8Core sends worlds the game does not ship as the pack Day8World).</summary>
+        public string World;
         public double Fraction => TotalBytes == 0 ? 1 : Math.Min(1, (double)DoneBytes / TotalBytes);
     }
 
@@ -66,6 +68,8 @@ namespace Day8.Launcher
         public List<string> ResourceDirs = new List<string>();   // client files of Day8 resources (for Day8Core client mode)
         public long TotalBytes, DownloadedBytes;
         public int Packs;
+        /// <summary>The server's world that came with the files (the game finds it in Mods/Day8World/Worlds and does not download it), or null.</summary>
+        public string World;
         /// <summary>Folder with the content resources and content-order.txt (null when the server has none).</summary>
         public string ContentDir;
         public List<string> ContentResources = new List<string>();
@@ -195,6 +199,11 @@ namespace Day8.Launcher
                 else missing.Enqueue(f);
             }
             prog.DownloadBytes = missing.Sum(f => f.Size);
+            // The server's world (Day8Core 0.7.209+): a mod pack with Worlds/<name>/, which the game finds instead of downloading it.
+            var worldPack = manifest.Packs.FirstOrDefault(p => p.Name == WorldPackName && p.Kind != "resource");
+            result.World = WorldName(worldPack);
+            var missingShas = new HashSet<string>(missing.Select(f => f.Sha256.ToLowerInvariant()), StringComparer.Ordinal);
+            if (result.World != null && worldPack.Files.Any(f => missingShas.Contains(f.Sha256.ToLowerInvariant()))) prog.World = result.World;
             progress?.Invoke(prog);
             var gate = new object();
             var workers = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
@@ -223,7 +232,9 @@ namespace Day8.Launcher
                     var at = Path.Combine(dir, f.Path.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(at));
                     var cached = CachePath(f.Sha256.ToLowerInvariant());
-                    if (GameInstall.IsWindows) File.Copy(cached, at, true); // Windows: links need extra rights; copy for now
+                    // Windows: a hard link (no extra rights, same drive as the cache) instead of a copy, so a world or a POI pack is
+                    // not copied again at every join; a copy when that fails. Elsewhere a symbolic link.
+                    if (GameInstall.IsWindows) { if (!HardLink(at, cached)) File.Copy(cached, at, true); }
                     else File.CreateSymbolicLink(at, cached);
                 }
                 if (p.Kind == "resource") result.ResourceDirs.Add(dir); else result.ModDirs.Add(dir);
@@ -356,6 +367,25 @@ namespace Day8.Launcher
                     await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
                 }
             }
+        }
+
+        /// <summary>The pack a server's world comes in (Day8Core's ContentManifest.WorldPackName).</summary>
+        public const string WorldPackName = "Day8World";
+
+        /// <summary>The world's name in a world pack (its files are Worlds/&lt;name&gt;/…), or null.</summary>
+        public static string WorldName(ContentPackInfo pack)
+        {
+            var f = pack?.Files.Select(x => x.Path).FirstOrDefault(p => p.StartsWith("Worlds/", StringComparison.Ordinal) && p.IndexOf('/', 7) > 7);
+            return f == null ? null : f.Substring(7, f.IndexOf('/', 7) - 7);
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+        private static bool HardLink(string at, string existing)
+        {
+            try { if (File.Exists(at)) File.Delete(at); return CreateHardLink(at, existing, IntPtr.Zero); }
+            catch { return false; }
         }
 
         private static bool SafeName(string n) => !string.IsNullOrEmpty(n) && n.Length <= 100 && n.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.') && n != "." && n != "..";

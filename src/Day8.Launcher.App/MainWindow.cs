@@ -113,6 +113,8 @@ namespace Day8.Launcher.App
             {
                 LauncherLog.Write("window opened");
                 _ = UpdateNui().ContinueWith(_ => Housekeeping.CleanOldVersions());
+                // Password files a game never read (a start that failed) do not stay behind.
+                _ = System.Threading.Tasks.Task.Run(() => ServerPassword.CleanUp(System.IO.Path.Combine(Day8Profile.DataDir(), "servers"), DateTime.UtcNow));
                 _ = CheckPendingGame();   // a game started before the launcher was closed: its logs are checked now
                 await Refresh();
             };
@@ -382,7 +384,7 @@ namespace Day8.Launcher.App
             var vc = _game?.GameExe != null ? GameVersion.Check(_game, s.GameVersion) : null;
             Fact(4, "Game", s.GameVersion + (vc == null || !vc.Known ? "" : vc.Match ? "  ✓ same as yours" : ""));
             Fact(5, "Day8", s.Day8Version);
-            if (s.Password) Fact(6, "Password", "Needed to join: the game asks for it");
+            if (s.Password) Fact(6, "Password", "Needed to join: the launcher asks for it");
             _details.Children.Add(facts);
 
             if (vc != null && vc.Known && !vc.Match) _details.Children.Add(VersionBox(vc));
@@ -1214,6 +1216,14 @@ namespace Day8.Launcher.App
                 var start = _game;
                 string loadscreen = null;
                 var extraArgs = server?.UiArgs() ?? new List<string>();
+                // A server with a password: asked for (or the saved one checked) before anything is downloaded or started. The game
+                // gets it in a file it reads once and deletes, and connects with it at once (Day8Core 0.7.209+).
+                if (server != null && server.Password && ip != null)
+                {
+                    var pw = await JoinPassword(server);
+                    if (pw == null) { SetStatus("Stopped: nothing was started."); return; }
+                    extraArgs.Add("-day8passwordfile=" + GameStarter.GamePath(ServerPassword.WriteForGame(ContentSync.ServerDir(server.Id ?? server.Address), pw)));
+                }
                 // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
                 if (Day8Profile.Supported)
                 {
@@ -1242,7 +1252,9 @@ namespace Day8.Launcher.App
                             if ((DateTime.UtcNow - lastUi).TotalMilliseconds < 200 && p.DoneFiles < p.TotalFiles) return;
                             lastUi = DateTime.UtcNow;
                             var text = p.DownloadBytes == 0 ? "Checking the server's files…"
-                                : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
+                                : p.World != null
+                                    ? $"Downloading the world {p.World} and the server's files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)"
+                                    : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
                             var frac = p.Fraction;
                             Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = text; SetStatus(text, busyIndicator: true); });
                         }); }
@@ -1259,6 +1271,7 @@ namespace Day8.Launcher.App
                         extraArgs.AddRange(sync.GameArgs());
                         _filesBar.Value = 1;
                         _filesText.Text = $"Up to date: {sync.Packs} pack(s), {ContentSync.FormatSize(sync.TotalBytes)}" +
+                                          (sync.World != null ? $", the world {sync.World} included" : "") +
                                           (sync.DownloadedBytes > 0 ? $" ({ContentSync.FormatSize(sync.DownloadedBytes)} downloaded now)." : ".") +
                                           (sync.DemandFiles > sync.DemandCached ? $" {ContentSync.FormatSize(sync.DemandBytes)} of models come in the game when they are needed." : "");
                         // The cache stays under its limit (the least recently used files go; this server's join files stay).

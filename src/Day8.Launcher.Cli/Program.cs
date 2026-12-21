@@ -112,6 +112,7 @@ internal static class Program
                 case "version": Console.WriteLine($"day8-launcher {SelfUpdate.CurrentVersion()}"); return 0;
                 case "nui": return await Nui(args.Contains("--download"), args.SkipWhile(a => a != "--channel").Skip(1).FirstOrDefault());
                 case "sync": return await Sync(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
+                case "password": return await PasswordCheck(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
                 case "selftest-start": return SelfTestStart(args.Skip(1).FirstOrDefault());
                 case "list": return await List(args.Contains("--no-ping"));
                 case "join": return await Join(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), args.Contains("--dry-run"), args.Contains("--force"), args.Contains("--all-mods"));
@@ -126,7 +127,9 @@ internal static class Program
                                       "day8-launcher switch <branch>    switch 7 Days to Die to a Steam branch (closes Steam)  [--yes]\n" +
                                       "day8-launcher list               Day8 servers with ping and players\n" +
                                       "day8-launcher sync <id>          download a server's files without starting the game\n" +
+                                      "day8-launcher password <id>      check a server's password with the server (asks for it, or DAY8_PASSWORD)\n" +
                                       "day8-launcher join <id|ip:port>  start 7 Days to Die (no EAC) and connect  [--dry-run] [--force] [--all-mods] [--verify] [--no-nui] [--without-code-mods]\n" +
+                                      "                                 a server with a password: asked for here (or DAY8_PASSWORD), checked, then the game connects with it\n" +
                                       "day8-launcher nui [--download]   the Day8 NUI HTML engine: installed version, size, download\n" +
                                       "day8-launcher mods [folder|zip]  your mods (or those in a folder or zip): Day8 resource, XML mod, or code (DLL, never loaded)\n" +
                                       "day8-launcher convert <mod|folder|zip> [--lua] [--out <resources dir>] [--check] [--replace] [--game-version 3.5]\n" +
@@ -191,6 +194,15 @@ internal static class Program
                 if (!force && !dryRun) return 3;
             }
         }
+        // A server with a password: asked for and checked before anything is downloaded or started; the game gets it in a
+        // file it reads once and deletes (Day8Core 0.7.209+).
+        string passwordArg = null;
+        if (server != null && server.Password && !dryRun)
+        {
+            var pw = await AskAndCheckPassword(server);
+            if (pw == null) return 5;
+            passwordArg = "-day8passwordfile=" + GameStarter.GamePath(ServerPassword.WriteForGame(ContentSync.ServerDir(server.Id ?? server.Address), pw));
+        }
         SyncResult content = new SyncResult();
         var profileArgs = new List<string>();
         if (Day8Profile.Supported && g.GameExe != null)
@@ -216,6 +228,7 @@ internal static class Program
         if (Environment.GetCommandLineArgs().Contains("--vanilla")) Environment.SetEnvironmentVariable("DAY8_VANILLA_FLOW", "1");
         var loadscreen = content.Loadscreen ?? GameStarter.FindLoadscreen(content.ResourceDirs);
         var extra = (server?.UiArgs() ?? new List<string>()).Concat(content.GameArgs()).Concat(profileArgs).ToList();
+        if (passwordArg != null) extra.Add(passwordArg);
         if (!dryRun)   // Day8 NUI is part of Day8: always
         {
             var nui = await EnsureNuiWithConsole(Environment.GetCommandLineArgs().Contains("--no-nui"));
@@ -336,6 +349,40 @@ internal static class Program
         return err == null ? 0 : 1;
     }
 
+    private static async Task<int> PasswordCheck(string id)
+    {
+        var s = (await ServerList.FetchAsync()).FirstOrDefault(x => x.Id == id) ?? throw new Exception($"no server with id {id}");
+        if (!s.Password) Console.WriteLine($"{s.Name}: the server list says it has no password; checking with the server anyway.");
+        return await AskAndCheckPassword(s) != null ? 0 : 5;
+    }
+
+    /// <summary>The password from DAY8_PASSWORD or typed here (not shown), checked with the server. Null: none, or not right.</summary>
+    private static async Task<string> AskAndCheckPassword(Day8Server s)
+    {
+        var pw = Environment.GetEnvironmentVariable("DAY8_PASSWORD");
+        if (string.IsNullOrEmpty(pw))
+        {
+            if (Console.IsInputRedirected) { Console.WriteLine($"{s.Name} has a password: set DAY8_PASSWORD."); return null; }
+            Console.Write($"{s.Name} has a password: ");
+            var sb = new System.Text.StringBuilder();
+            for (ConsoleKeyInfo k; (k = Console.ReadKey(true)).Key != ConsoleKey.Enter;)
+            {
+                if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) sb.Length--; }
+                else if (!char.IsControl(k.KeyChar)) sb.Append(k.KeyChar);
+            }
+            Console.WriteLine();
+            pw = sb.ToString();
+        }
+        var (r, detail) = await ServerPassword.CheckAsync(s.ContentUrl, pw);
+        switch (r)
+        {
+            case ServerPassword.Result.Right: Console.WriteLine($"Password: accepted by the server ({detail})."); return pw;
+            case ServerPassword.Result.Unknown: Console.WriteLine($"Password: the server cannot check it here ({detail}); the game checks it when it connects."); return pw;
+            case ServerPassword.Result.TooMany: Console.WriteLine("Password: too many tries, wait a minute."); return null;
+            default: Console.WriteLine("Password: not right."); return null;
+        }
+    }
+
     private static async Task<int> Sync(string id)
     {
         var s = (await ServerList.FetchAsync()).FirstOrDefault(x => x.Id == id) ?? throw new Exception($"no server with id {id}");
@@ -358,6 +405,7 @@ internal static class Program
         });
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");
+        if (r.World != null) Console.WriteLine($"World: {r.World} came with the files (the game finds it and does not download it).");
         if (r.DemandFiles > 0)
             Console.WriteLine($"On demand: {r.DemandFiles} bundle(s), {ContentSync.FormatSize(r.DemandBytes)} ({r.DemandCached} already in the cache); the game fetches the others when they are needed.");
         var limitGb = LauncherSettings.Load().CacheLimitGB;

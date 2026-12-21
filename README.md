@@ -65,6 +65,15 @@ game fetches the new version and swaps it in place; you stay on the server. The 
 (`CacheLimitGB` in the settings file, 0 = no limit): before a start, the files used least recently go first, never the
 files of the server you join. Settings → Storage shows how much is kept and can empty it.
 
+A server's world comes with its files too, when the game does not ship it (an RWG world or a custom map; Day8Core
+0.7.209+): compressed, cached, and linked into the game as the mod `Day8World`. The game finds it there and does not
+download it itself, which it would do at the loading screen at 512 KiB/s at most (about 5 minutes for an 8k world).
+
+A server with a password (the padlock in the list) asks for it before anything is downloaded or started. The launcher
+checks it with the server (a one-time nonce and a proof; the password itself is not sent), remembers it on this PC if
+you want, and the game connects with it at once. `day8-launcher password <id>` checks one from the command line
+(`DAY8_PASSWORD`, or typed without being shown).
+
 ## Singleplayer
 Singleplayer is a Day8 server on your own PC: the launcher starts the game as a dedicated server (`7DaysToDie.exe -dedicated`, from the Day8 profile, without a window), waits until the world is ready, and the game joins it like any Day8 server. Resources, HTML screens, content downloads and live resource restarts work exactly as on a server.
 - Everything lives in the Day8 data folder: `singleplayer/` (the server's saves in `userdata/`, its `resources/`, `day8.cfg`, `serverconfig.xml`, logs) and `profile/` (the game's settings and profiles for Day8 singleplayer). Your normal saves and settings are not touched.
