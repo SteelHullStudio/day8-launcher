@@ -36,7 +36,7 @@ namespace Day8.Launcher
         public List<string> Ensure = new List<string>();
         /// <summary>A fixed game port; 0 = the first free one from <see cref="LocalServer.FirstPort"/>.</summary>
         public int Port;
-        /// <summary>Extra serverconfig.xml properties (difficulty and other game settings).</summary>
+        /// <summary>Extra game settings by the game's own names (difficulty and the like); they go in day8.cfg as gamepref_ lines.</summary>
         public Dictionary<string, string> Settings = new Dictionary<string, string>();
     }
 
@@ -203,56 +203,95 @@ namespace Day8.Launcher
         // ------------------------------------------------------------------ configuration (pure, tested)
 
         /// <summary>
-        /// serverconfig.xml for the local server: the game's own file (all defaults of the installed version) with the
-        /// singleplayer values set. <paramref name="template"/> is the game's serverconfig.xml text, or null.
+        /// Settings the game reads before Day8 starts (its launch settings, and TerminalWindowEnabled in GameManager.Awake):
+        /// they only work in the config file the start command names, so they stay in the stub instead of day8.cfg.
         /// </summary>
-        public static string ServerConfigXml(string template, LocalServerOptions o, int port, int telnetPort)
+        public static readonly HashSet<string> ConfigFileOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "TerminalWindowEnabled", "SkipNewsScreen", "UserDataFolder", "PlayerPrefsFile", "AllowCrossplay", "MapChunkDatabase",
+            "LoadSaveGame", "AllowJoinConfigModded", "MaxWorldSizeHost", "MaxWorldSizeClient", "SessionInvite", "EnableProps",
+            "GameCoreSaveStorageProvider", "GameCoreBlobCache", "GameCoreBlobCacheProactive", "GameCoreBlobOperationQueueMaxTotalSize",
+            "RunAutomation", "SubmissionOverride",
+        };
+
+        /// <summary>
+        /// The local server's game settings by the game's own names: the game's own serverconfig.xml (the values of the
+        /// installed version, such as its gameplay preset) with the singleplayer values set. <paramref name="template"/> is
+        /// the game's serverconfig.xml text, or null. UserDataFolder (the command line sets it) and EACEnabled (Day8 always
+        /// switches it off) are left out.
+        /// </summary>
+        public static List<KeyValuePair<string, string>> GameSettings(string template, LocalServerOptions o, int port, int telnetPort)
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            void Set(string name, string value)
+            {
+                var i = list.FindIndex(kv => string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase));
+                if (i >= 0) list[i] = new KeyValuePair<string, string>(list[i].Key, value);
+                else list.Add(new KeyValuePair<string, string>(name, value));
+            }
             XDocument doc;
             try { doc = template != null ? XDocument.Parse(template) : null; } catch { doc = null; }
-            if (doc?.Root == null) doc = new XDocument(new XElement("ServerSettings"));
-            var values = new List<(string, string)>
+            foreach (var p in doc?.Root?.Elements("property") ?? Enumerable.Empty<XElement>())
             {
-                ("ServerName", ServerName),
-                ("ServerDescription", "Singleplayer world of the Day8 Launcher"),
-                ("ServerPort", port.ToString()),
-                ("ServerVisibility", "0"),                    // not in any server list
-                ("ServerPassword", ""),
-                ("ServerMaxPlayerCount", "1"),
-                ("ServerReservedSlots", "0"),
-                ("ServerAdminSlots", "0"),
-                ("ServerDisabledNetworkProtocols", "SteamNetworking"),
-                ("ServerAllowCrossplay", "false"),
-                ("EACEnabled", "false"),                      // Day8 starts the game without EasyAntiCheat
-                ("WebDashboardEnabled", "false"),
-                ("EnableMapRendering", "false"),
-                ("TelnetEnabled", "true"),                    // the launcher stops the server with "shutdown"
-                ("TelnetPort", telnetPort.ToString()),
-                ("TelnetPassword", ""),                       // no password: the game listens on 127.0.0.1 only
-                ("TerminalWindowEnabled", "false"),
-                ("PersistentPlayerProfiles", "false"),
-                ("GameWorld", o.World),
-                ("GameName", o.GameName),
-            };
+                var name = ((string)p.Attribute("name") ?? "").Trim();
+                if (name.Length > 0) Set(name, (string)p.Attribute("value") ?? "");
+            }
+            Set("ServerName", ServerName);
+            Set("ServerDescription", "Singleplayer world of the Day8 Launcher");
+            Set("ServerPort", port.ToString());
+            Set("ServerVisibility", "0");                    // not in any server list
+            Set("ServerPassword", "");
+            Set("ServerMaxPlayerCount", "1");
+            Set("ServerReservedSlots", "0");
+            Set("ServerAdminSlots", "0");
+            Set("ServerDisabledNetworkProtocols", "SteamNetworking");
+            Set("ServerAllowCrossplay", "false");
+            Set("WebDashboardEnabled", "false");
+            Set("EnableMapRendering", "false");
+            Set("TelnetEnabled", "true");                    // the launcher stops the server with "shutdown"
+            Set("TelnetPort", telnetPort.ToString());
+            Set("TelnetPassword", "");                       // no password: the game listens on 127.0.0.1 only
+            Set("TerminalWindowEnabled", "false");
+            Set("PersistentPlayerProfiles", "false");
+            Set("GameWorld", o.World);
+            Set("GameName", o.GameName);
             if (o.World == "RWG")
             {
-                values.Add(("WorldGenSeed", string.IsNullOrWhiteSpace(o.WorldGenSeed) ? o.GameName : o.WorldGenSeed));
-                values.Add(("WorldGenSize", string.IsNullOrWhiteSpace(o.WorldGenSize) ? "6144" : o.WorldGenSize));
+                Set("WorldGenSeed", string.IsNullOrWhiteSpace(o.WorldGenSeed) ? o.GameName : o.WorldGenSeed);
+                Set("WorldGenSize", string.IsNullOrWhiteSpace(o.WorldGenSize) ? "6144" : o.WorldGenSize);
             }
-            foreach (var kv in o.Settings) values.Add((kv.Key, kv.Value));
-            foreach (var (name, value) in values)
-            {
-                var el = doc.Root.Elements("property").FirstOrDefault(e => (string)e.Attribute("name") == name);
-                if (el == null) doc.Root.Add(el = new XElement("property", new XAttribute("name", name), new XAttribute("value", value)));
-                else el.SetAttributeValue("value", value);
-            }
-            // UserDataFolder comes from the command line (-UserDataFolder): a value here would compete with it.
-            doc.Root.Elements("property").Where(e => (string)e.Attribute("name") == "UserDataFolder").Remove();
-            return "<?xml version=\"1.0\"?>\n" + doc.Root.ToString();
+            foreach (var kv in o.Settings) Set(kv.Key, kv.Value);
+            list.RemoveAll(kv => kv.Key.Equals("UserDataFolder", StringComparison.OrdinalIgnoreCase) || kv.Key.Equals("EACEnabled", StringComparison.OrdinalIgnoreCase));
+            return list;
         }
 
-        /// <summary>day8.cfg of the local server.</summary>
-        public static string Day8Cfg(IEnumerable<string> ensure)
+        /// <summary>
+        /// serverconfig.xml for the local server: a stub, as Day8 keeps a server's settings in day8.cfg. The game's start
+        /// command needs the file; it only holds what the game reads before Day8 starts (<see cref="ConfigFileOnly"/>).
+        /// </summary>
+        public static string ServerConfigXml(IEnumerable<KeyValuePair<string, string>> settings)
+        {
+            var root = new XElement("ServerSettings", new XAttribute("day8", "stub"));
+            foreach (var kv in settings.Where(kv => ConfigFileOnly.Contains(kv.Key)))
+                root.Add(new XElement("property", new XAttribute("name", kv.Key), new XAttribute("value", kv.Value ?? "")));
+            return "<?xml version=\"1.0\"?>\n<!-- Written by the Day8 Launcher before every singleplayer start: the settings are in day8.cfg. -->\n" + root.ToString() + "\n";
+        }
+
+        /// <summary>The local server's serverconfig.xml as before (template plus singleplayer values), now a stub plus day8.cfg settings.</summary>
+        public static string ServerConfigXml(string template, LocalServerOptions o, int port, int telnetPort) =>
+            ServerConfigXml(GameSettings(template, o, port, telnetPort));
+
+        private static string Quote(string value)
+        {
+            value = (value ?? "").Replace("\r", " ").Replace("\n", " ").Replace('"', '\'');
+            return value.Length == 0 || value.Any(char.IsWhiteSpace) || value.Contains("#") || value.Contains("//") ? "\"" + value + "\"" : value;
+        }
+
+        /// <summary>
+        /// day8.cfg of the local server: Day8's own lines, the game settings (<paramref name="gameSettings"/>, as
+        /// gamepref_ lines; those of <see cref="ConfigFileOnly"/> stay in the stub) and the resources to ensure.
+        /// </summary>
+        public static string Day8Cfg(IEnumerable<string> ensure, IEnumerable<KeyValuePair<string, string>> gameSettings = null)
         {
             var sb = new StringBuilder();
             sb.Append("# Written by the Day8 Launcher before every singleplayer start; changes here are replaced.\n");
@@ -265,6 +304,13 @@ namespace Day8.Launcher
             sb.Append("day8_version off\n");
             sb.Append("day8_syncMods false\n");
             sb.Append("day8_channel stable\n");
+            var game = (gameSettings ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                .Where(kv => !ConfigFileOnly.Contains(kv.Key) && !kv.Key.Equals("ServerName", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (game.Count > 0)
+            {
+                sb.Append("# The game's settings: its own serverconfig.xml with the singleplayer values (by the game's own names)\n");
+                foreach (var kv in game) sb.Append("gamepref_").Append(kv.Key).Append(' ').Append(Quote(kv.Value)).Append('\n');
+            }
             foreach (var e in ensure ?? Enumerable.Empty<string>()) sb.Append("ensure ").Append(e).Append('\n');
             return sb.ToString();
         }
@@ -353,7 +399,7 @@ namespace Day8.Launcher
         }
 
         /// <summary>
-        /// Writes serverconfig.xml and day8.cfg and starts the local server detached. <paramref name="shadow"/> is the Day8
+        /// Writes day8.cfg (every setting) and the serverconfig.xml stub and starts the local server detached. <paramref name="shadow"/> is the Day8
         /// profile's game folder (Day8Profile.Prepare): the server loads the same Day8Core as the game.
         /// </summary>
         public static LocalServerState Start(GameInstall real, GameInstall shadow, LocalServerOptions o, string day8CoreVersion)
@@ -366,8 +412,10 @@ namespace Day8.Launcher
             var (port, content, telnet) = o.Port > 0 ? (o.Port, o.Port + 1, o.Port + 9) : PickPorts();
             string template = null;
             try { var t = Path.Combine(real.GameDir, "serverconfig.xml"); if (File.Exists(t)) template = File.ReadAllText(t); } catch { }
-            File.WriteAllText(ConfigPath(), ServerConfigXml(template, o, port, telnet));
-            File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure));
+            // Day8 keeps a server's settings in day8.cfg: serverconfig.xml is only the stub the start command needs
+            var settings = GameSettings(template, o, port, telnet);
+            File.WriteAllText(ConfigPath(), ServerConfigXml(settings));
+            File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure, settings));
             foreach (var old in Directory.GetFiles(LogDir(), "server-*.log").OrderByDescending(f => f).Skip(9)) { try { File.Delete(old); } catch { } }
             var log = Path.Combine(LogDir(), $"server-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 

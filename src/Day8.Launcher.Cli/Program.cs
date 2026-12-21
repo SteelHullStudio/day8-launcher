@@ -426,8 +426,9 @@ internal static class Program
         Console.WriteLine($"Singleplayer: {o.GameName} ({o.World}), Day8Core {ver}, resources: {(o.Ensure.Count == 0 ? "none" : string.Join(", ", o.Ensure))}");
         if (args.Contains("--dry-run"))
         {
-            Console.WriteLine("serverconfig.xml values: " + System.Text.RegularExpressions.Regex.Replace(LocalServer.ServerConfigXml(null, o, LocalServer.FirstPort, LocalServer.FirstPort + 9), @"\s+", " "));
-            Console.WriteLine("day8.cfg:\n" + LocalServer.Day8Cfg(o.Ensure));
+            var settings = LocalServer.GameSettings(null, o, LocalServer.FirstPort, LocalServer.FirstPort + 9);
+            Console.WriteLine("serverconfig.xml (a stub, the settings are in day8.cfg): " + System.Text.RegularExpressions.Regex.Replace(LocalServer.ServerConfigXml(settings), @"\s+", " "));
+            Console.WriteLine("day8.cfg:\n" + LocalServer.Day8Cfg(o.Ensure, settings));
             Console.WriteLine("server: 7DaysToDie.exe " + string.Join(" ", LocalServer.ServerArguments("<log>", LocalServer.ConfigPath(), LocalServer.UserDataDir())));
             Console.WriteLine("game:   " + string.Join(" ", LocalServer.ProfileArguments()));
             return 0;
