@@ -387,7 +387,12 @@ namespace Day8.Launcher.App
             _details.Children.Add(new TextBlock { Text = "PLAYERS", FontSize = 11, Foreground = Muted, Margin = new Thickness(0, 6, 0, 0) });
             var playersHost = new StackPanel { Spacing = 4 };
             _details.Children.Add(playersHost);
-            if (s.PlayerList?.Count > 0)
+            if (s.PlayersOnline?.Count > 0)
+            {
+                // Names from the server's heartbeat (Day8Core 0.7.191+): forum name when linked, else the Steam name.
+                playersHost.Children.Add(Chips(s.PlayersOnline.Select(p => $"{p.Name} · {FormatDuration(p.Seconds)}"), Brush.Parse("#211a16")));
+            }
+            else if (s.PlayerList?.Count > 0)
             {
                 playersHost.Children.Add(Chips(s.PlayerList, Brush.Parse("#211a16")));
             }

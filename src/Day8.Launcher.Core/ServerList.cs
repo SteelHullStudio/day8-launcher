@@ -54,6 +54,8 @@ namespace Day8.Launcher
         [JsonPropertyName("contentSize")] public long ContentSize { get; set; }
         [JsonPropertyName("resources")] public List<string> Resources { get; set; } = new List<string>();
         [JsonPropertyName("playerList")] public List<string> PlayerList { get; set; } = new List<string>();
+        /// <summary>Who is online, from the server's heartbeat: the Day8 forum name when their Steam account is linked, else the Steam name.</summary>
+        [JsonPropertyName("playersOnline")] public List<OnlinePlayer> PlayersOnline { get; set; } = new List<OnlinePlayer>();
         /// <summary>How the host wants the server shown (logo, banner, background, accent colour, links); images are copies on the Day8 site.</summary>
         [JsonPropertyName("branding")] public ServerBranding Branding { get; set; } = new ServerBranding();
 
@@ -175,6 +177,15 @@ namespace Day8.Launcher
             if (await Task.WhenAny(t, Task.Delay(timeoutMs)).ConfigureAwait(false) != t) return null;
             return t.Result.Buffer;
         }
+    }
+
+    public sealed class OnlinePlayer
+    {
+        [JsonPropertyName("name")] public string Name { get; set; }
+        /// <summary>Play time on this server so far.</summary>
+        [JsonPropertyName("seconds")] public int Seconds { get; set; }
+        /// <summary>True when <see cref="Name"/> is a Day8 forum name.</summary>
+        [JsonPropertyName("forum")] public bool Forum { get; set; }
     }
 
     public sealed class ForumNewsItem
