@@ -128,7 +128,7 @@ internal static class Program
                                       "day8-launcher join <id|ip:port>  start 7 Days to Die (no EAC) and connect  [--dry-run] [--force] [--all-mods] [--verify] [--no-nui] [--without-code-mods]\n" +
                                       "day8-launcher nui [--download]   the Day8 NUI HTML engine: installed version, size, download\n" +
                                       "day8-launcher mods [folder|zip]  your mods (or those in a folder or zip): Day8 resource, XML mod, or code (DLL, never loaded)\n" +
-                                      "day8-launcher convert <mod|folder|zip> [--lua] [--out <resources dir>] [--check] [--replace]\n" +
+                                      "day8-launcher convert <mod|folder|zip> [--lua] [--out <resources dir>] [--check] [--replace] [--game-version 3.5]\n" +
                                       "day8-launcher solo [--name <game>] [--world <world>|RWG] [--server-only] [--dry-run]\n" +
                                       "                                 singleplayer: a Day8 server on this PC, then the game joins it\n" +
                                       "day8-launcher solo status|stop|worlds\n" +
@@ -495,7 +495,7 @@ internal static class Program
     {
         string Opt(string n) => args.SkipWhile(a => a != n).Skip(1).FirstOrDefault();
         var outDir = Opt("--out");
-        var target = args.Skip(1).Where((a, i) => !a.StartsWith("--") && args.Skip(1).ElementAtOrDefault(i - 1) != "--out").FirstOrDefault();
+        var target = args.Skip(1).Where((a, i) => !a.StartsWith("--") && args.Skip(1).ElementAtOrDefault(i - 1) != "--out" && args.Skip(1).ElementAtOrDefault(i - 1) != "--game-version").FirstOrDefault();
         if (target == null) throw new Exception("which mod? give a folder, a zip, or the name of a mod in your Mods folder ('day8-launcher mods' lists them)");
         var g = LauncherSettings.Load().Detect();
         List<ScannedMod> mods;
@@ -511,7 +511,8 @@ internal static class Program
         {
             Mode = args.Contains("--lua") ? ConvertMode.Lua : ConvertMode.LegacyXml,
             OutDir = outDir ?? LocalServer.LegacyResourcesDir(),
-            GameVersion = GameVersion.MajorMinor(g),
+            // The game the resource is made for (game_version, and the version conditionals decided for it): the installed game, or --game-version 3.5.
+            GameVersion = Opt("--game-version") ?? GameVersion.MajorMinor(g),
             Overwrite = args.Contains("--replace"),
             CheckOnly = args.Contains("--check"),
             GameConfigDir = g.GameDir != null ? System.IO.Path.Combine(g.GameDir, "Data", "Config") : null,

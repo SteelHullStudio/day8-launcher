@@ -92,7 +92,9 @@ namespace Day8.Launcher
     /// </summary>
     public static class ContentSync
     {
-        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        // gzip: a Day8Core server that has it sends the manifest and files that compress well (prefab meshes, XML)
+        // gzipped; the handler unpacks them, so sizes, progress and SHA-256 checks are always of the real file.
+        private static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip }) { Timeout = TimeSpan.FromMinutes(30) };
         static ContentSync() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Day8Launcher/0.3");
 
         public static string CacheDir() => Path.Combine(Day8Profile.DataDir(), "cache");

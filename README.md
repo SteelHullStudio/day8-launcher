@@ -49,7 +49,7 @@ dotnet run --project src/Day8.Launcher.Cli -- join <server id>
 ```
 dotnet run --project src/Day8.Launcher.Cli -- solo --name "My World"      # singleplayer
 dotnet run --project src/Day8.Launcher.Cli -- mods                        # your mods, and what each is to Day8
-dotnet run --project src/Day8.Launcher.Cli -- convert <mod|folder|zip> --lua
+dotnet run --project src/Day8.Launcher.Cli -- convert <mod|folder|zip> --lua [--check] [--game-version 3.5]
 ```
 
 Servers with their own HTML screens (HUD, menus, character creator) need **Day8 NUI**, the HTML engine. The launcher shows its size and downloads it the first time. That is about 210 MB, about 490 MB on disk, kept once for all servers. A stopped download continues next time. You can also join without it; the server's screens then do not show. `day8-launcher nui` shows the installed version, `--no-nui` on `join` skips it, and the licences are under Settings → About.
@@ -66,8 +66,10 @@ Day8 never runs DLL mods. Before every start the launcher looks at every mod tha
 
 ## Your mods as Day8 resources
 The Singleplayer page lists the mods in your game's `Mods` folders (and any folder or zip you add). An XML mod can be converted, the original stays untouched:
-- **Lua (recommended):** a full port to Day8's Lua content API; the content scripts make exactly the same game data. If the mod uses something Lua cannot do yet (XUi windows, POIs, `<csv>` patches), nothing is written and the report says what.
+- **Lua (recommended):** a full port to Day8's Lua content API; the content scripts make exactly the same game data. POIs (`Prefabs/`), XUi patches and `<conditional>` blocks are converted too. If the mod uses something Lua cannot do yet (`<csv>` patches, `Worlds/`), nothing is written and the report says what.
 - **Legacy XML:** the mod's own XML and files, unchanged, in a `legacy 'xml'` resource. Works with every XML mod.
+- **Game versions:** a converted mod is for the game it was converted on and every newer one (`game_version '3.5+'`). Its version checks run at every server start, so a game update needs no new conversion.
+- **Code mods:** Day8 never runs them. A few small fixes (for POI packs) Day8Core does itself; for those the Lua conversion leaves the DLL out and switches the matching Day8 game option on.
 
 Converted mods go to `singleplayer/resources/[legacy]/`; copy one into a server's `resources/` folder and `ensure` it to use it there.
 

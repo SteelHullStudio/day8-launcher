@@ -23,7 +23,11 @@ namespace Day8.Launcher
         public ConvertMode Mode = ConvertMode.LegacyXml;
         /// <summary>The resources folder; the resource goes into &lt;OutDir&gt;/&lt;name&gt;.</summary>
         public string OutDir;
-        /// <summary>major.minor written as game_version (the game it was converted on); null leaves it out.</summary>
+        /// <summary>
+        /// major.minor of the game it is converted on ("3.5"). The resource gets game_version '3.5+': it loads on that game
+        /// and every newer one, as the game's own modlets do, and its version conditionals hold for all of them. Null: the
+        /// oldest game Day8 supports (3.5).
+        /// </summary>
         public string GameVersion;
         /// <summary>Replace an earlier conversion of the same mod (only ever a folder this converter made).</summary>
         public bool Overwrite;
@@ -44,14 +48,24 @@ namespace Day8.Launcher
         /// <summary>The mod was converted, but part of it will not work with Day8 (it needs code Day8 never loads, ...).</summary>
         public readonly List<string> Warnings = new List<string>();
         public readonly List<string> Notes = new List<string>();
-        public int Files, Patches, Texts, Assets;
+        public int Files, Patches, Texts, Assets, PrefabFiles;
+        public long PrefabBytes;
+        /// <summary>Conditionals: decided for the game version now, turned into ResourceStarted() checks, kept for the game to decide.</summary>
+        public int CondDecided, CondLua, CondGame;
+        /// <summary>A code mod whose job Day8 does itself (CodeModReplacements); its DLL is left out.</summary>
+        public CodeModReplacements.Replacement Replacement;
+        /// <summary>The mod changes nothing the game reads (for this game version): fine, but there is nothing to write.</summary>
+        public bool NothingToWrite;
         public bool Ok => Problems.Count == 0;
 
-        public string Summary() => Ok
-            ? $"{ModName} → {ResourceName} ({(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}): " +
-              (Mode == ConvertMode.Lua ? $"{Patches} patches, {Texts} texts, {Assets} assets" : $"{Files} files") +
-              (Warnings.Count > 0 ? $", {Warnings.Count} warning(s)" : "") + (Written ? "" : " (not written)")
-            : $"{ModName}: not converted to {(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}: {Problems.Count} problem(s)";
+        public string Summary() => !Ok
+            ? $"{ModName}: not converted to {(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}: {Problems.Count} problem(s)"
+            : NothingToWrite ? $"{ModName}: nothing to convert{(Replacement == null ? "" : Replacement.Options.Count == 0 ? " (the game no longer needs it)" : " (Day8 does this itself)")}" + (Warnings.Count > 0 ? $", {Warnings.Count} warning(s)" : "")
+            : $"{ModName} → {ResourceName} ({(Mode == ConvertMode.Lua ? "Lua" : "Legacy XML")}): " +
+              (Mode == ConvertMode.Lua ? $"{Patches} patches, {Texts} texts, {Assets} assets" + (PrefabFiles > 0 ? $", {PrefabFiles} prefab files ({PrefabBytes / 1048576.0:0} MB)" : "")
+                                         + (Replacement != null ? $", game options {string.Join(", ", Replacement.Options.Select(kv => kv.Key + "=" + kv.Value))}" : "")
+                                       : $"{Files} files") +
+              (Warnings.Count > 0 ? $", {Warnings.Count} warning(s)" : "") + (Written ? "" : " (not written)");
 
         /// <summary>DAY8_CONVERSION.md, written next to resource.lua.</summary>
         public string Markdown()
@@ -62,8 +76,11 @@ namespace Day8.Launcher
               .Append(Mode == ConvertMode.Lua ? "to a Lua content resource (`content_scripts`)." : "to a Legacy XML resource (`legacy 'xml'`): the mod's own files, unchanged, in `game/`.")
               .Append("\nThe original mod was not changed.\n\n");
             sb.Append(Mode == ConvertMode.Lua
-                ? $"- {Patches} XML patches, {Texts} texts, {Assets} assets.\n"
+                ? $"- {Patches} XML patches, {Texts} texts, {Assets} assets{(PrefabFiles > 0 ? $", {PrefabFiles} prefab files" : "")}.\n"
                 : $"- {Files} files copied.\n");
+            if (CondDecided + CondLua + CondGame > 0)
+                sb.Append($"- Conditionals: {CondDecided} decided (the same on every game this resource is for), {CondLua} checked at every server start in Lua, {CondGame} left for the game to decide.\n");
+            if (Replacement != null) sb.Append("- The mod's code is not used: ").Append(Replacement.Instead).Append('\n');
             sb.Append("- To use it on a server: copy this folder into the server's `resources/` folder and add `ensure ").Append(ResourceName).Append("` to `day8.cfg`.\n");
             if (Problems.Count > 0) { sb.Append("\n## Not converted\n\n"); foreach (var p in Problems) sb.Append("- ").Append(p).Append('\n'); }
             if (Warnings.Count > 0) { sb.Append("\n## Will not work with Day8\n\n"); foreach (var p in Warnings) sb.Append("- ").Append(p).Append('\n'); }
@@ -91,6 +108,9 @@ namespace Day8.Launcher
             "loot.xml", "materials.xml", "misc.xml", "nav_objects.xml", "npc.xml", "painting.xml", "physicsbodies.xml", "progression.xml",
             "qualityinfo.xml", "quests.xml", "recipes.xml", "rwgmixer.xml", "shapes.xml", "signs.xml", "sounds.xml", "spawning.xml",
             "traders.xml", "twitch.xml", "twitch_events.xml", "ui_display.xml", "utilityai.xml", "vehicles.xml", "weathersurvival.xml", "worldglobal.xml",
+            "XUi_Common/styles.xml", "XUi_Common/templates.xml",
+            "XUi_InGame/styles.xml", "XUi_InGame/templates.xml", "XUi_InGame/windows.xml", "XUi_InGame/xui.xml",
+            "XUi_Menu/styles.xml", "XUi_Menu/templates.xml", "XUi_Menu/windows.xml", "XUi_Menu/xui.xml",
         };
         /// <summary>The config files of game 3.5 (Data/Config), used when the game's own folder is not at hand.</summary>
         private static readonly string[] GameConfigFiles =
@@ -101,7 +121,14 @@ namespace Day8.Launcher
             "physicsbodies.xml", "progression.xml", "qualityinfo.xml", "quests.xml", "recipes.xml", "rwgmixer.xml", "sandbox_overrides.xml",
             "shapes.xml", "signs.xml", "sounds.xml", "spawning.xml", "subtitles.xml", "toolbelt.xml", "traders.xml", "twitch.xml",
             "twitch_events.xml", "ui_display.xml", "utilityai.xml", "vehicles.xml", "videos.xml", "weathersurvival.xml", "worldglobal.xml",
+            "XUi_Common/styles.xml", "XUi_Common/templates.xml",
+            "XUi_InGame/styles.xml", "XUi_InGame/templates.xml", "XUi_InGame/windows.xml", "XUi_InGame/xui.xml",
+            "XUi_Menu/styles.xml", "XUi_Menu/templates.xml", "XUi_Menu/windows.xml", "XUi_Menu/xui.xml",
         };
+        /// <summary>What a prefab folder holds (Day8Core PrefabMirror): block data, sizes and volumes, block names, inside positions, distant meshes.</summary>
+        private static readonly string[] PrefabExtensions = { ".tts", ".xml", ".nim", ".ins", ".mesh" };
+        /// <summary>Prefab editor thumbnails: only the game's prefab editor shows them; never part of a Lua conversion.</summary>
+        private static readonly string[] PrefabThumbnails = { ".jpg", ".jpeg", ".png" };
         /// <summary>The game's patch operations that PatchXml has.</summary>
         private static readonly string[] PatchOps = { "set", "setattribute", "removeattribute", "append", "prepend", "insertBefore", "insertAfter", "remove" };
         /// <summary>Files Asset may copy (Day8Core LuaContent.AssetExtensions).</summary>
@@ -119,7 +146,8 @@ namespace Day8.Launcher
         private static readonly string[] CsvMeta = { "key", "file", "type", "usedinmainmenu", "notranslate", "keeploaded", "context / alternate text" };
         private static readonly Regex ModNameRx = new Regex("^[0-9a-zA-Z_\\-]+$");
         private static readonly Regex TagRx = new Regex(@"^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$");
-        private static readonly Regex KeyRx = new Regex(@"^[A-Za-z][A-Za-z0-9_.:\-]{0,99}$");
+        /// <summary>Localization keys as the game takes them (Day8Core Text): POI names have spaces and apostrophes.</summary>
+        private static readonly Regex KeyRx = new Regex(@"^[^\x00-\x1f\x7f]{1,200}$");
         private static readonly Regex AttrXpathRx = new Regex(@"/@([A-Za-z_][A-Za-z0-9_.\-]*)$");
         /// <summary>"Some.Class, SomeAssembly": a class from compiled code.</summary>
         private static readonly Regex CodeClassRx = new Regex(@"^\s*([A-Za-z_][A-Za-z0-9_.+]*)\s*,\s*([A-Za-z_][A-Za-z0-9_.\-]*)\s*$");
@@ -144,8 +172,26 @@ namespace Day8.Launcher
             switch (mod.Kind)
             {
                 case ModKind.Code:
-                    r.Problems.Add($"The mod contains code ({string.Join(", ", mod.CodeFiles.Take(5))}{(mod.CodeFiles.Count > 5 ? ", …" : "")}). Day8 never runs DLL mods, so it cannot be converted.");
-                    return r;
+                    var rep = CodeModReplacements.Find(mod);
+                    if (rep == null)
+                    {
+                        r.Problems.Add($"The mod contains code ({string.Join(", ", mod.CodeFiles.Take(5))}{(mod.CodeFiles.Count > 5 ? ", …" : "")}). Day8 never runs DLL mods, so it cannot be converted.");
+                        return r;
+                    }
+                    r.Replacement = rep;
+                    if (rep.Options.Count == 0 || CodeModReplacements.NotNeeded(rep, o.GameVersion))
+                    {
+                        r.NothingToWrite = true;
+                        r.Notes.Add(rep.Instead);
+                        return r;
+                    }
+                    if (o.Mode != ConvertMode.Lua)
+                    {
+                        r.Problems.Add($"The mod contains code, which Day8 never runs; Day8 does its job itself ({rep.Instead}) Convert it to Lua, which switches that on, or set {string.Join(", ", rep.Options.Select(kv => $"day8_{kv.Key} {kv.Value}"))} in day8.cfg.");
+                        return r;
+                    }
+                    r.Notes.Add("The mod's code is left out: " + rep.Instead);
+                    break;
                 case ModKind.Day8: r.Problems.Add("This is already a Day8 resource: add it as it is."); return r;
                 case ModKind.Game: r.Problems.Add("This is the game's own or Day8's own mod: Day8 brings it by itself."); return r;
                 case ModKind.Empty: r.Problems.Add("Nothing in this folder that the game would load (no Config, Localization, UIAtlases or Resources)."); return r;
@@ -161,7 +207,7 @@ namespace Day8.Launcher
             ScanXmlForWarnings(mod, r);
             try { ScanExtends(mod, o.GameConfigDir, r); } catch (Exception e) { r.Notes.Add("Could not check what the mod builds on: " + e.Message); }
             var plan = o.Mode == ConvertMode.Lua ? PlanLua(mod, o, r) : PlanLegacy(mod, o, r);
-            if (!r.Ok || o.CheckOnly) return r;
+            if (!r.Ok || o.CheckOnly || r.NothingToWrite) return r;
 
             // Write: into a fresh folder next to the target, then swap, so a failed write never leaves half a resource.
             if (Directory.Exists(r.Target) || File.Exists(r.Target))
@@ -238,7 +284,8 @@ namespace Day8.Launcher
         private static Plan PlanLua(ScannedMod mod, ConvertOptions o, ConvertReport r)
         {
             var plan = new Plan();
-            var mine = new HashSet<string>(ModScanner.ModFiles(mod).Select(x => x.full), StringComparer.Ordinal);
+            // Never code: a code mod only gets here when Day8 does its job itself (CodeModReplacements), and its DLL stays out.
+            var mine = new HashSet<string>(ModScanner.ModFiles(mod).Where(x => !ModScanner.IsCodeFile(x.full) && !x.rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).Select(x => x.full), StringComparer.Ordinal);
             IEnumerable<string> Files(string dir, SearchOption o) => Directory.GetFiles(dir, "*", o).Where(mine.Contains).OrderBy(x => x, StringComparer.Ordinal);
             var assets = new StringBuilder();
             void AssetLine(string src, string dest) { assets.Append("Asset(").Append(Lua.Str(src)).Append(", ").Append(Lua.Str(dest)).Append(")\n"); r.Assets++; }
@@ -249,6 +296,24 @@ namespace Day8.Launcher
             var used = ModfolderPaths(mod);
             foreach (var other in mod.OtherFolders)
             {
+                if (other.Equals(PrefabsFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    // POIs, RWG tiles, parts: Prefabs/ next to the content scripts, which Day8Core copies into the generated modlet.
+                    int thumbs = 0; long thumbBytes = 0;
+                    foreach (var f in Files(Path.Combine(mod.Dir, other), SearchOption.AllDirectories))
+                    {
+                        var rel = PrefabsFolder + "/" + ModScanner.Rel(Path.Combine(mod.Dir, other), f);
+                        var ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (PrefabThumbnails.Contains(ext)) { thumbs++; thumbBytes += new FileInfo(f).Length; continue; }
+                        if (!PrefabExtensions.Contains(ext)) { r.Problems.Add($"{rel}: not a prefab file ({string.Join(" ", PrefabExtensions)}); Day8 does not take it. Use Legacy XML."); continue; }
+                        plan.Copies.Add((rel, f));
+                        r.PrefabFiles++;
+                        r.PrefabBytes += new FileInfo(f).Length;
+                    }
+                    if (thumbs > 0) r.Notes.Add($"{PrefabsFolder}/: {thumbs} editor thumbnail(s) ({thumbBytes / 1048576.0:0} MB, .jpg) left out: only the game's prefab editor shows them.");
+                    if (r.PrefabFiles > 0) r.Notes.Add($"{PrefabsFolder}/: {r.PrefabFiles} prefab files ({r.PrefabBytes / 1048576.0:0} MB). Players download only the distant-POI meshes (.mesh); the rest stays on the server.");
+                    continue;
+                }
                 if (GameFolders.Contains(other, StringComparer.OrdinalIgnoreCase))
                     r.Problems.Add($"`{other}/`: the game loads {other.ToLowerInvariant()} from mods, and the Lua content API has no place for them yet. Use Legacy XML.");
                 else if (used.Any(u => u.StartsWith(other + "/", StringComparison.OrdinalIgnoreCase)))
@@ -266,6 +331,7 @@ namespace Day8.Launcher
 
             // Config: one content script per patch file, texts from Localization.csv.
             var cfg = Path.Combine(mod.Dir, "Config");
+            var unread = 0;
             if (Directory.Exists(cfg))
             {
                 foreach (var f in Files(cfg, SearchOption.AllDirectories))
@@ -281,20 +347,23 @@ namespace Day8.Launcher
                     // The game (3.5) reads only Config/Localization.csv; Localization.txt and the like are left from older versions.
                     if (name.StartsWith("Localization", StringComparison.OrdinalIgnoreCase)) { r.Notes.Add($"Config/{rel} left out: the game reads only Config/Localization.csv."); continue; }
                     if (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)) { r.Notes.Add($"Config/{rel} left out: the game does not read it."); continue; }
-                    var file = rel.ToLowerInvariant();
-                    var xui = rel.StartsWith("XUi", StringComparison.OrdinalIgnoreCase) && rel.Contains('/');
-                    if (!xui && (rel.Contains('/') || !GameReads(file, o.GameConfigDir)))
+                    var file = GameFile(rel, o.GameConfigDir);
+                    if (file == null)
                     {
-                        r.Notes.Add($"Config/{rel} left out: the game has no config file of that name, so it never read it (an optional file to rename?).");
+                        unread++;
+                        r.Notes.Add(rel.StartsWith("XUi/", StringComparison.OrdinalIgnoreCase)
+                            ? $"Config/{rel} left out: the game reads XUi patches only from Config/XUi_InGame/, XUi_Menu/ and XUi_Common/, so it never reads this one."
+                            : $"Config/{rel} left out: the game has no config file of that name, so it never read it (an optional file to rename?).");
                         continue;
                     }
-                    if (xui || !PatchFiles.Contains(file))
+                    // Every config file of the installed game can be patched (a game update's new ones too), except a few (NotPatchable).
+                    if (NotPatchable.Contains(file.ToLowerInvariant()))
                     {
-                        r.Problems.Add($"Config/{rel}: the Lua content API cannot patch this file yet ({(xui ? "XUi windows, controls and styles" : "PatchXml does not take " + file)}). Use Legacy XML.");
+                        r.Problems.Add($"Config/{rel}: the Lua content API cannot patch this file yet (PatchXml does not take {file}). Use Legacy XML.");
                         continue;
                     }
-                    var script = PatchFile(f, file, "Config/" + rel, r);
-                    if (script != null) plan.Texts.Add(("content/" + Path.GetFileNameWithoutExtension(file) + ".lua", script));
+                    var script = PatchFile(f, file, "Config/" + rel, r, o.GameVersion);
+                    if (script != null) plan.Texts.Add(("content/" + Path.ChangeExtension(file, null).Replace('/', '_').ToLowerInvariant() + ".lua", script));
                 }
             }
 
@@ -330,13 +399,32 @@ namespace Day8.Launcher
                     AssetLine(src, "UIAtlases/" + rel);
                 }
             if (assets.Length > 0) plan.Texts.Add(("content/assets.lua", assets.ToString()));
-            if (r.Problems.Count == 0 && plan.Texts.All(t => !t.rel.StartsWith("content/"))) r.Problems.Add("Nothing to convert: no patches, texts or assets.");
+            if (r.CondDecided + r.CondLua + r.CondGame > 0)
+                r.Notes.Add($"Conditionals: {r.CondDecided} give the same answer on every game from {MinGame(o)} on and are decided, {r.CondLua} became Lua checks at server start (GameVersionAtLeast / ResourceStarted), {r.CondGame} stay for the game to decide (PatchXml 'conditional')."
+                            + (string.IsNullOrEmpty(o.GameVersion) ? $" The installed game's version is not known: {MinGame(o)} assumed." : ""));
+            if (r.Replacement != null && r.Replacement.Options.Count > 0)
+            {
+                var opt = new StringBuilder("-- Day8 does the job of this mod's code itself (the code is not used):\n-- ").Append(Lua.Comment(r.Replacement.Instead)).Append('\n');
+                foreach (var kv in r.Replacement.Options)
+                    opt.Append("GameOption(").Append(Lua.Str(kv.Key)).Append(", ").Append(kv.Value == "true" || kv.Value == "false" || double.TryParse(kv.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out _) ? kv.Value : Lua.Str(kv.Value)).Append(")\n");
+                plan.Texts.Add(("content/options.lua", opt.ToString()));
+            }
+            if (r.Problems.Count == 0 && plan.Texts.All(t => !t.rel.StartsWith("content/")) && r.PrefabFiles == 0)
+            {
+                if (unread > 0)
+                {
+                    r.NothingToWrite = true;
+                    r.Warnings.Add($"Nothing in this mod is read by the game{(string.IsNullOrEmpty(o.GameVersion) ? "" : " " + o.GameVersion)}: it changes nothing there, so there is nothing to convert.");
+                }
+                else r.Problems.Add("Nothing to convert: no patches, texts or assets.");
+            }
             plan.Texts.Add(("resource.lua", ResourceLua(mod, r, o, legacy: false)));
             return plan;
         }
 
-        /// <summary>Folders the game loads from every mod by itself (PathAbstractions), besides Config and UIAtlases.</summary>
-        private static readonly string[] GameFolders = { "Prefabs", "Worlds", "Stamps" };
+        /// <summary>Folders the game loads from every mod by itself (PathAbstractions), besides Config, UIAtlases and Prefabs.</summary>
+        private static readonly string[] GameFolders = { "Worlds", "Stamps" };
+        public const string PrefabsFolder = "Prefabs";
 
         /// <summary>Paths the mod's XML points at in its own folder (#@modfolder:Resources/x.unity3d?y → Resources/x.unity3d).</summary>
         private static List<string> ModfolderPaths(ScannedMod mod)
@@ -353,45 +441,70 @@ namespace Day8.Launcher
             return list;
         }
 
-        /// <summary>True when the game has a config file of that name (its own Data/Config, or the 3.5 list).</summary>
-        private static bool GameReads(string file, string gameConfigDir)
+        /// <summary>major.minor of the oldest game the resource is for: the one it is converted on, else the oldest Day8 supports.</summary>
+        public static string MinGame(ConvertOptions o)
         {
+            var v = XmlConditions.Human(o?.GameVersion) ?? XmlConditions.OldestGame;
+            return v[0] + "." + v[1];
+        }
+
+        /// <summary>Game config files PatchXml never takes (Day8Core LuaContent.NotPatchable): read before content resources are in, or never patched.</summary>
+        public static readonly string[] NotPatchable = { "dmscontent.xml", "loadingscreen.xml", "music.xml", "sandbox_overrides.xml", "subtitles.xml", "toolbelt.xml", "videos.xml" };
+
+        /// <summary>
+        /// The game's own name of a mod config file (its Data/Config, or the 3.5 list): "xui_menu/Windows.xml" →
+        /// "XUi_Menu/windows.xml". Null when the game has no such file, so it never reads the mod's one.
+        /// </summary>
+        private static string GameFile(string rel, string gameConfigDir)
+        {
+            IEnumerable<string> names = GameConfigFiles;
             if (!string.IsNullOrEmpty(gameConfigDir) && Directory.Exists(gameConfigDir))
-                return Directory.GetFiles(gameConfigDir, "*.xml").Any(f => Path.GetFileName(f).Equals(file, StringComparison.OrdinalIgnoreCase));
-            return GameConfigFiles.Contains(file.ToLowerInvariant());
+                names = Directory.GetFiles(gameConfigDir, "*.xml", SearchOption.AllDirectories).Select(f => ModScanner.Rel(gameConfigDir, f));
+            return names.FirstOrDefault(n => n.Equals(rel, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>One modlet patch file → PatchXml calls in the same order. Null (with problems) when any part cannot be expressed.</summary>
-        private static string PatchFile(string path, string file, string shown, ConvertReport r)
+        private static string PatchFile(string path, string file, string shown, ConvertReport r, string gameVersion)
         {
             XDocument doc;
             try { doc = XDocument.Load(path, LoadOptions.SetLineInfo); }
             catch (Exception e) { r.Problems.Add($"{shown} is not valid XML ({e.Message}). The game would refuse it too."); return null; }
             var root = doc.Root;
             if (root == null) { r.Notes.Add($"{shown} is empty."); return null; }
-            var sb = new StringBuilder();
             var before = r.Problems.Count;
-            foreach (var node in root.Nodes())
+            var sb = new StringBuilder();
+            Ops(root.Nodes(), new PatchCtx { File = file, Shown = shown, R = r, GameVersion = gameVersion }, sb);
+            if (r.Problems.Count > before) return null;
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
+        private sealed class PatchCtx { public string File, Shown, GameVersion; public ConvertReport R; }
+
+        /// <summary>Patch operations (and comments, and conditionals) in order, as Lua lines.</summary>
+        private static void Ops(IEnumerable<XNode> nodes, PatchCtx c, StringBuilder sb)
+        {
+            var r = c.R;
+            foreach (var node in nodes)
             {
-                if (node is XComment c)
+                if (node is XComment com)
                 {
-                    foreach (var line in c.Value.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0)) sb.Append("-- ").Append(line.Replace("--", "- -")).Append('\n');
+                    foreach (var line in com.Value.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0)) sb.Append("-- ").Append(line.Replace("--", "- -")).Append('\n');
                     continue;
                 }
                 if (node is XText t)
                 {
-                    if (!string.IsNullOrWhiteSpace(t.Value)) r.Problems.Add($"{shown}: loose text in the file ('{Short(t.Value)}').");
+                    if (!string.IsNullOrWhiteSpace(t.Value)) r.Problems.Add($"{c.Shown}: loose text in the file ('{Short(t.Value)}').");
                     continue;
                 }
                 if (!(node is XElement op)) continue;
-                var at = $"{shown} line {((IXmlLineInfo)op).LineNumber}";
+                var at = $"{c.Shown} line {((IXmlLineInfo)op).LineNumber}";
                 var tag = op.Name.LocalName;
+                if (tag == "conditional") { Conditional(op, at, c, sb); continue; }
                 if (!PatchOps.Contains(tag))
                 {
                     r.Problems.Add(tag switch
                     {
                         "csv" => $"{at}: <csv> patches have no Lua form yet. Use Legacy XML.",
-                        "conditional" => $"{at}: <conditional> blocks (checks on the game version, other mods or settings) have no Lua form yet. Use Legacy XML.",
                         "include" => $"{at}: <include> has no Lua form. Use Legacy XML.",
                         _ => $"{at}: <{tag}> is not a patch operation the converter knows.",
                     });
@@ -402,13 +515,98 @@ namespace Day8.Launcher
                 xpath = xpath.Trim();
                 if (!xpath.StartsWith("/")) { r.Problems.Add($"{at}: the xpath '{Short(xpath)}' does not start with /."); continue; }
                 if (xpath.Length > MaxXpath) { r.Problems.Add($"{at}: the xpath is longer than {MaxXpath} characters."); continue; }
-                var call = PatchCall(file, tag, xpath, op, at, r);
+                var call = PatchCall(c.File, tag, xpath, op, at, r);
                 if (call == null) continue;
                 sb.Append(call).Append('\n');
                 r.Patches++;
             }
+        }
+
+        /// <summary>
+        /// A &lt;conditional&gt; block (the first if whose cond holds, else the else). A game version check that gives the same
+        /// answer on every game the resource is for (the one it is converted on and all newer ones) is decided now; one a
+        /// game update can change becomes GameVersionAtLeast() in Lua; mod_loaded() becomes ResourceStarted(); from the
+        /// first branch whose condition only the game can answer (settings, events, xpath probes) the rest stays a
+        /// conditional the game evaluates: PatchXml(file, 'conditional', ...).
+        /// </summary>
+        private static void Conditional(XElement cnd, string at, PatchCtx c, StringBuilder sb)
+        {
+            var r = c.R;
+            if (cnd.HasAttributes) { r.Problems.Add($"{at}: a <conditional> with attributes ({string.Join(", ", cnd.Attributes().Select(a => a.Name.LocalName))}) has no Lua form. Use Legacy XML."); return; }
+            var branches = new List<XElement>();
+            foreach (var br in cnd.Elements())
+            {
+                var n = br.Name.LocalName.ToLowerInvariant();
+                if (n != "if" && n != "else") { r.Problems.Add($"{at}: <{br.Name.LocalName}> in a <conditional> (only if and else)."); return; }
+                if (n == "if" && string.IsNullOrWhiteSpace((string)br.Attribute("cond"))) { r.Problems.Add($"{at}: an <if> without cond."); return; }
+                branches.Add(br);
+                if (n == "else") break;   // the game takes the first else it meets and never looks further
+            }
+            string Body(XElement br) { var b = new StringBuilder(); Ops(br.Nodes(), c, b); return b.ToString(); }
+            var chain = new List<(string lua, string body)>();
+            string final = null;
+            for (int i = 0; i < branches.Count; i++)
+            {
+                var br = branches[i];
+                if (br.Name.LocalName.Equals("else", StringComparison.OrdinalIgnoreCase)) { final = Body(br); break; }
+                var cond = (string)br.Attribute("cond");
+                var res = XmlConditions.Evaluate(cond, c.GameVersion);   // for every game from the converted-on one up
+                if (res.Kind == XmlConditions.Kind.False) { r.CondDecided++; continue; }
+                if (res.Kind == XmlConditions.Kind.True) { r.CondDecided++; final = Body(br); break; }
+                if (res.Kind == XmlConditions.Kind.Lua) { r.CondLua++; chain.Add((res.Lua, Body(br))); continue; }
+                r.CondGame++;
+                final = GameConditional(branches.Skip(i).ToList(), at, c);
+                break;
+            }
+            if (chain.Count == 0) { if (final != null) sb.Append(final); return; }
+            for (int i = 0; i < chain.Count; i++)
+                sb.Append(i == 0 ? "if " : "elseif ").Append(chain[i].lua).Append(" then\n").Append(Indent(chain[i].body));
+            if (!string.IsNullOrEmpty(final)) sb.Append("else\n").Append(Indent(final));
+            sb.Append("end\n");
+        }
+
+        private static string Indent(string lua)
+        {
+            var sb = new StringBuilder();
+            foreach (var l in lua.Split('\n')) if (l.Length > 0) sb.Append('\t').Append(l).Append('\n');
+            return sb.ToString();
+        }
+
+        /// <summary>Branches the game decides itself, as PatchXml(file, 'conditional', { { 'if', cond = ..., patches }, { 'else', ... } }).</summary>
+        private static string GameConditional(List<XElement> branches, string at, PatchCtx c)
+        {
+            var r = c.R;
+            var before = r.Problems.Count;
+            void CheckOps(XElement parent, int depth)
+            {
+                foreach (var e in parent.Elements())
+                {
+                    var n = e.Name.LocalName;
+                    if (n == "conditional")
+                    {
+                        if (depth > 3 || e.HasAttributes) { r.Problems.Add($"{at}: conditionals nested this deep (or with attributes) have no Lua form. Use Legacy XML."); continue; }
+                        foreach (var b in e.Elements())
+                        {
+                            if (b.Name.LocalName != "if" && b.Name.LocalName != "else") r.Problems.Add($"{at}: <{b.Name.LocalName}> in a <conditional> (only if and else).");
+                            CheckOps(b, depth + 1);
+                        }
+                        continue;
+                    }
+                    if (!PatchOps.Contains(n)) { r.Problems.Add($"{at}: <{n}> inside a conditional the game decides has no Lua form. Use Legacy XML."); continue; }
+                    if (!((string)e.Attribute("xpath") ?? "").TrimStart().StartsWith("/")) { r.Problems.Add($"{at}: <{n}> needs an xpath starting with /."); continue; }
+                    r.Patches++;
+                }
+            }
+            foreach (var br in branches) CheckOps(br, 0);
             if (r.Problems.Count > before) return null;
-            return sb.Length == 0 ? null : sb.ToString();
+            var sb = new StringBuilder("PatchXml(").Append(Lua.Str(c.File)).Append(", 'conditional', {\n");
+            foreach (var br in branches)
+            {
+                var copy = new XElement(br.Name.LocalName.ToLowerInvariant(), br.Attributes().Where(a => a.Name.LocalName == "cond"), br.Nodes().Where(n => !(n is XComment)));
+                if (!Element(copy, 1, at, r, sb)) return null;
+                sb.Append(",\n");
+            }
+            return sb.Append("})\n").ToString();
         }
 
         private static string PatchCall(string file, string tag, string xpath, XElement op, string at, ConvertReport r)
@@ -636,7 +834,8 @@ namespace Day8.Launcher
             if (!string.IsNullOrWhiteSpace(mod.Author)) sb.Append("author ").Append(Lua.Str(mod.Author)).Append('\n');
             var desc = string.IsNullOrWhiteSpace(mod.Description) ? mod.Title : mod.Description;
             if (!string.IsNullOrWhiteSpace(desc)) sb.Append("description ").Append(Lua.Str(desc)).Append('\n');
-            if (!string.IsNullOrWhiteSpace(o.GameVersion)) sb.Append("game_version ").Append(Lua.Str(o.GameVersion)).Append('\n');
+            // The game it was converted on, and every newer one: content scripts check versions at every start (GameVersionAtLeast).
+            sb.Append("game_version ").Append(Lua.Str(MinGame(o) + "+")).Append('\n');
             if (legacy) sb.Append("legacy 'xml'\n");
             else sb.Append("content_scripts { 'content/*.lua' }\n");
             sb.Append(MarkerKey).Append(' ').Append(Lua.Str((mod.Name + " " + (mod.Version ?? "")).Trim())).Append('\n');
