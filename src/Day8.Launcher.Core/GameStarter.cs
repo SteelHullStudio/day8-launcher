@@ -103,6 +103,7 @@ namespace Day8.Launcher
         {
             var (file, args, env) = Command(g, ip, port, userDataFolder, serverName, screenshots, loadscreenDir, extra);
             Directory.CreateDirectory(LogDir());
+            if (!GameProcesses().Any()) StopLeftoverNui();
             return StartProcess(g, file, args, env, Path.Combine(LogDir(), "game-start.log"), "day8-7dtd", "day8-launcher start");
         }
 
@@ -298,6 +299,61 @@ namespace Day8.Launcher
                 if (raw.Length == 0) continue;
                 yield return (pid, raw.TrimEnd('\0').Split('\0'));
             }
+        }
+
+        /// <summary>
+        /// Ends Day8 NUI engines (Day8Nui.exe and its Chromium processes from the launcher's nui folder) that are still
+        /// running while no game runs: a game that froze or was killed while the engine was hung must not leave its pages
+        /// holding memory into the next start. Only call it when no game is running: a running game owns its engine.
+        /// Returns how many processes were ended.
+        /// </summary>
+        public static int StopLeftoverNui()
+        {
+            var stopped = 0;
+            foreach (var pid in LeftoverNui())
+            {
+                try { using var p = Process.GetProcessById(pid); p.Kill(); stopped++; }
+                catch (Exception) { }
+            }
+            if (stopped > 0) LauncherLog.Write($"stopped {stopped} leftover NUI engine process(es)");
+            return stopped;
+        }
+
+        /// <summary>Running Day8Nui.exe and CefSharp.BrowserSubprocess.exe processes whose program is in the launcher's nui folder.</summary>
+        public static List<int> LeftoverNui()
+        {
+            var root = NuiPackage.Root();
+            var list = new List<int>();
+            if (GameInstall.IsWindows)
+            {
+                foreach (var name in new[] { "Day8Nui", "CefSharp.BrowserSubprocess" })
+                    foreach (var p in Process.GetProcessesByName(name))
+                        using (p)
+                        {
+                            string path = null;
+                            try { path = p.MainModule?.FileName; } catch { }
+                            if (path != null && IsNuiProgram(path, root)) list.Add(p.Id);
+                        }
+                return list;
+            }
+            foreach (var (pid, argv) in LinuxProcesses())
+                if (argv.Length > 0 && IsNuiProgram(argv[0], root)) list.Add(pid);
+            return list;
+        }
+
+        /// <summary>
+        /// A program of the NUI package: Day8Nui.exe or CefSharp.BrowserSubprocess.exe inside <paramref name="nuiRoot"/>.
+        /// Under Proton the program is a Windows path (Z:\home\...), so both separators and the Z: drive are accepted.
+        /// </summary>
+        internal static bool IsNuiProgram(string program, string nuiRoot)
+        {
+            if (string.IsNullOrEmpty(program) || string.IsNullOrEmpty(nuiRoot)) return false;
+            var prog = program.Replace('\\', '/');
+            if (prog.Length > 2 && prog[1] == ':' && (prog[0] == 'Z' || prog[0] == 'z') && !GameInstall.IsWindows) prog = prog.Substring(2);
+            var name = prog.Substring(prog.LastIndexOf('/') + 1);
+            if (!name.Equals("Day8Nui.exe", StringComparison.OrdinalIgnoreCase) && !name.Equals("CefSharp.BrowserSubprocess.exe", StringComparison.OrdinalIgnoreCase)) return false;
+            var dir = nuiRoot.Replace('\\', '/').TrimEnd('/') + "/";
+            return prog.StartsWith(dir, GameInstall.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         }
 
         internal static bool Alive(int pid)
