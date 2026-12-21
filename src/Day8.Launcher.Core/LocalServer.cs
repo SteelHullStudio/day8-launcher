@@ -150,6 +150,42 @@ namespace Day8.Launcher
             return list;
         }
 
+        /// <summary>
+        /// What sits in the resources folder but is no resource, and why: a resource.lua.txt (Windows hides the .txt),
+        /// a resource one folder too deep, a game mod, a zip that was not unpacked. Shown on the Singleplayer page.
+        /// </summary>
+        public static List<(string name, string why)> NotResources()
+        {
+            var list = new List<(string, string)>();
+            var root = ResourcesDir();
+            string Rel(string p) => Path.GetRelativePath(root, p).Replace('\\', '/');
+            void Walk(string dir)
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var n = Path.GetFileName(d);
+                    if (n.EndsWith(".converting") || n.StartsWith(".")) continue;
+                    if (n.StartsWith("[") && n.EndsWith("]")) { Walk(d); continue; }
+                    if (File.Exists(Path.Combine(d, "resource.lua")) || File.Exists(Path.Combine(d, "manifest.lua"))) continue;
+                    string why;
+                    if (File.Exists(Path.Combine(d, "resource.lua.txt")))
+                        why = "its file is named resource.lua.txt (Windows hides the .txt): rename it to resource.lua";
+                    else if (Directory.GetDirectories(d).Any(s => File.Exists(Path.Combine(s, "resource.lua"))))
+                        why = "the resource is one folder deeper: move that inner folder into the resources folder";
+                    else if (File.Exists(Path.Combine(d, "ModInfo.xml")))
+                        why = "this is a game mod, not a Day8 resource: convert it under Your mods";
+                    else
+                        why = "there is no resource.lua in it";
+                    list.Add((Rel(d), why));
+                }
+                foreach (var f in Directory.GetFiles(dir, "*.zip").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    list.Add((Rel(f), "a zip file: unpack it, so its folder sits in the resources folder"));
+            }
+            Walk(root);
+            return list;
+        }
+
         public static HashSet<string> OffList()
         {
             try { return File.Exists(OffListPath()) ? new HashSet<string>(File.ReadAllLines(OffListPath()).Select(l => l.Trim()).Where(l => l.Length > 0), StringComparer.OrdinalIgnoreCase) : new HashSet<string>(StringComparer.OrdinalIgnoreCase); }

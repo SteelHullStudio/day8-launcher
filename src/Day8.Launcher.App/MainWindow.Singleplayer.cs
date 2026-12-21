@@ -128,22 +128,41 @@ namespace Day8.Launcher.App
                 Text = $"Put downloaded Day8 resources (each folder containing resource.lua) inside {resDir}, then check them below to enable. Find official addons, ORP, and community resources on the Day8 website or Nexus Mods.",
                 Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
             });
-            var res = LocalServer.Resources();
             var resPanel = new StackPanel { Spacing = 4 };
-            if (res.Count == 0) resPanel.Children.Add(new TextBlock { Text = "No resources yet. Convert one of your mods below, or put Day8 resources in the resources folder.", Foreground = Muted, TextWrapping = TextWrapping.Wrap });
-            foreach (var r in res)
+            var resList = new StackPanel { Spacing = 4 };
+            // The list as the folder is now; Reload reads it again (after adding or removing resources).
+            int FillResources()
             {
-                // A TextBlock, not a string: a string's first "_" would be taken as a keyboard shortcut marker.
-                var cb = new CheckBox { Content = new TextBlock { Text = r.name + (r.converted ? "  (converted mod)" : ""), Foreground = Fg }, IsChecked = r.on };
-                var n = r.name;
-                cb.IsCheckedChanged += (_, __) => LocalServer.SetResourceOn(n, cb.IsChecked == true);
-                resPanel.Children.Add(cb);
+                resList.Children.Clear();
+                var res = LocalServer.Resources();
+                if (res.Count == 0) resList.Children.Add(new TextBlock { Text = "No resources yet. Convert one of your mods below, or put Day8 resources in the resources folder.", Foreground = Muted, TextWrapping = TextWrapping.Wrap });
+                foreach (var r in res)
+                {
+                    // A TextBlock, not a string: a string's first "_" would be taken as a keyboard shortcut marker.
+                    var cb = new CheckBox { Content = new TextBlock { Text = r.name + (r.converted ? "  (converted mod)" : ""), Foreground = Fg }, IsChecked = r.on };
+                    var n = r.name;
+                    cb.IsCheckedChanged += (_, __) => LocalServer.SetResourceOn(n, cb.IsChecked == true);
+                    resList.Children.Add(cb);
+                }
+                // what is in the folder but is no resource, and what to do about it
+                foreach (var (name, why) in LocalServer.NotResources())
+                    resList.Children.Add(new TextBlock { Text = $"Not a resource: {name}: {why}", Foreground = Warn, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                return res.Count;
             }
+            FillResources();
+            resPanel.Children.Add(resList);
+            var reload = new Button { Content = "Reload" };
+            ToolTip.SetTip(reload, "Read the resources folder again, after you added or removed a resource");
+            reload.Click += (_, __) =>
+            {
+                var count = FillResources();
+                SetStatus($"Resources folder read again: {count} resource(s).");
+            };
             var openRes = new Button { Content = "Open the resources folder" };
             openRes.Click += (_, __) => OpenFolder(resDir);
             var findRes = new Button { Content = "Find resources online" };
             findRes.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/resources/");
-            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { openRes, findRes } });
+            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { reload, openRes, findRes } });
             page.Children.Add(Card(resPanel));
 
             // The player's own mods
@@ -161,7 +180,7 @@ namespace Day8.Launcher.App
             var mods = ModScanner.PlayerMods(g).Concat(_addedMods).Where(m => m.Kind != ModKind.Game && m.Kind != ModKind.Empty).ToList();
             var modList = new StackPanel { Spacing = 6 };
             if (mods.Count == 0) modList.Children.Add(new TextBlock { Text = "No mods found in your game's Mods folders.", Foreground = Muted });
-            var converted = new HashSet<string>(res.Where(r => r.converted).Select(r => r.name), StringComparer.OrdinalIgnoreCase);
+            var converted = new HashSet<string>(LocalServer.Resources().Where(r => r.converted).Select(r => r.name), StringComparer.OrdinalIgnoreCase);
             foreach (var m in mods) modList.Children.Add(ModRow(m, converted.Contains(LegacyConverter.ResourceName(m))));
             var modActions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
             var add = new Button { Content = "Add a mod (folder or zip)…", Margin = new Thickness(0, 0, 8, 6) };
