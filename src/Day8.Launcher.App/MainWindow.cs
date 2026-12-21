@@ -264,7 +264,18 @@ namespace Day8.Launcher.App
             var logo = Logo(s, 34);
             Grid.SetColumn(logo, 1); g.Children.Add(logo);
             var name = new StackPanel { Margin = new Thickness(6, 0, 0, 0) };
-            name.Children.Add(new TextBlock { Text = s.Name, FontWeight = FontWeight.SemiBold, Foreground = Fg, TextTrimming = TextTrimming.CharacterEllipsis });
+            var title = new TextBlock { Text = s.Name, FontWeight = FontWeight.SemiBold, Foreground = Fg, TextTrimming = TextTrimming.CharacterEllipsis };
+            if (s.Password)
+            {
+                var line = new DockPanel();
+                var padlock = LockIcon(12);
+                padlock.Margin = new Thickness(0, 0, 6, 0);
+                ToolTip.SetTip(padlock, "This server asks a password to join");
+                DockPanel.SetDock(padlock, Dock.Left);
+                line.Children.Add(padlock); line.Children.Add(title);
+                name.Children.Add(line);
+            }
+            else name.Children.Add(title);
             var sub = string.Join("  ·  ", new[] { string.Join(", ", s.Tags ?? new List<string>()), s.World }.Where(x => !string.IsNullOrEmpty(x)));
             name.Children.Add(new TextBlock { Text = sub, FontSize = 12, Foreground = Muted, TextTrimming = TextTrimming.CharacterEllipsis });
             Grid.SetColumn(name, 2); g.Children.Add(name);
@@ -279,6 +290,14 @@ namespace Day8.Launcher.App
             Grid.SetColumn(ping, 5); g.Children.Add(ping);
             return g;
         }
+
+        /// <summary>A small padlock, drawn (an emoji can show as a box on some systems).</summary>
+        private static Control LockIcon(double size) => new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geometry.Parse("M5,8 V5.5 A3,3 0 0 1 11,5.5 V8 M3,8 H13 V15 H3 Z"),
+            Stroke = Muted, StrokeThickness = 1.6, Width = size, Height = size * 1.15, Stretch = Stretch.Uniform,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
 
         // ---------------------------------------------------------------- branding
 
@@ -349,7 +368,7 @@ namespace Day8.Launcher.App
             if (!string.IsNullOrEmpty(s.Description))
                 _details.Children.Add(new TextBlock { Text = s.Description, TextWrapping = TextWrapping.Wrap, Foreground = Muted });
 
-            var facts = new Grid { ColumnDefinitions = new ColumnDefinitions("110,*"), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto") };
+            var facts = new Grid { ColumnDefinitions = new ColumnDefinitions("110,*"), RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto,Auto") };
             void Fact(int row, string k, string v)
             {
                 var a = new TextBlock { Text = k, Foreground = Muted, Margin = new Thickness(0, 2) }; Grid.SetRow(a, row); facts.Children.Add(a);
@@ -362,6 +381,7 @@ namespace Day8.Launcher.App
             var vc = _game?.GameExe != null ? GameVersion.Check(_game, s.GameVersion) : null;
             Fact(4, "Game", s.GameVersion + (vc == null || !vc.Known ? "" : vc.Match ? "  ✓ same as yours" : ""));
             Fact(5, "Day8", s.Day8Version);
+            if (s.Password) Fact(6, "Password", "Needed to join: the game asks for it");
             _details.Children.Add(facts);
 
             if (vc != null && vc.Known && !vc.Match) _details.Children.Add(VersionBox(vc));
