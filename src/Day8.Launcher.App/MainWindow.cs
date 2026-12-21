@@ -884,10 +884,19 @@ namespace Day8.Launcher.App
                 _settings.MasterUrl = string.IsNullOrWhiteSpace(master.Text) ? ServerList.DefaultUrl : master.Text.Trim();
                 _settings.ProtonOverride = proton.SelectedIndex > 0 ? protons[proton.SelectedIndex - 1].path : null;
                 _settings.Day8ModsOnly = day8Only.IsChecked == true;
+                var oldChannel = SelfUpdate.NormalizeChannel(_settings.UpdateChannel);
                 _settings.UpdateChannel = devChannel.IsChecked == true ? "development" : "stable";
                 _settings.StartMaximized = maximized.IsChecked == true;
                 _settings.Save();
                 ShowBrowser();
+                if (oldChannel != SelfUpdate.NormalizeChannel(_settings.UpdateChannel))
+                {
+                    // Another channel: what the button offered belongs to the old one; look at the new one right away.
+                    _updateButton.IsVisible = false;
+                    SetStatus($"Checking the {_settings.UpdateChannel} channel for a newer launcher...", busyIndicator: true);
+                    var found = await CheckUpdateNow(forceCooldown: false);
+                    SetStatus(found ? $"A newer launcher is ready on the {_settings.UpdateChannel} channel: press the update button." : $"The launcher is up to date on the {_settings.UpdateChannel} channel.", busyIndicator: false);
+                }
                 await Refresh();
             };
             var back = new Button { Content = "Back" };
