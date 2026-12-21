@@ -17,6 +17,11 @@ namespace Day8.Launcher
         [JsonPropertyName("path")] public string Path { get; set; }
         [JsonPropertyName("size")] public long Size { get; set; }
         [JsonPropertyName("sha256")] public string Sha256 { get; set; }
+        /// <summary>
+        /// An asset bundle on demand (Day8Core resource.lua on_demand, docs/ASSET_STREAMING.md in day8-core): not downloaded at the
+        /// join; the player's game fetches it into the same cache the first time something needs it.
+        /// </summary>
+        [JsonPropertyName("demand")] public bool Demand { get; set; }
     }
 
     public sealed class ContentPackInfo
@@ -72,13 +77,22 @@ namespace Day8.Launcher
         public List<CodeMod> CodeMods = new List<CodeMod>();
         /// <summary>SHA-256 of the manifest that was synced.</summary>
         public string ManifestHash;
+        /// <summary>Bundles on demand: how many, their size (each file once), and how many of them the cache already has.</summary>
+        public int DemandFiles, DemandCached;
+        public long DemandBytes;
+        /// <summary>The join's files by SHA-256 (never removed by the cache cleanup before this game starts).</summary>
+        public HashSet<string> JoinShas = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Where the game fetches bundles on demand from (the server's content URL) and into (the shared cache).</summary>
+        public string ContentUrl, CacheDir;
 
-        /// <summary>The game argument that hands the content resources to Day8Core.</summary>
+        /// <summary>The game arguments that hand the content resources to Day8Core (and, for bundles on demand, the cache and the server's content URL).</summary>
         public List<string> GameArgs()
         {
             var a = new List<string>();
             if (ContentDir != null) a.Add("-day8content=" + GameStarter.GamePath(ContentDir));
             if (PauseMenu != null) a.Add("-day8pausemenu=" + GameStarter.GamePath(PauseMenu));
+            if (ContentDir != null && CacheDir != null) a.Add("-day8cache=" + GameStarter.GamePath(CacheDir));
+            if (ContentDir != null && !string.IsNullOrEmpty(ContentUrl)) a.Add("-day8contenturl=" + ContentUrl);
             return a;
         }
     }
@@ -89,6 +103,10 @@ namespace Day8.Launcher
     /// the server list (HTTPS) reports, and every file must match its SHA-256 in the manifest. A pack with code
     /// files (DLL, EXE, ...) is never downloaded or linked, even if a server lists it: it is reported in
     /// <see cref="SyncResult.CodeMods"/> so the player can continue without it or stop.
+    ///
+    /// Files a server marks on demand ("demand": true; day8-core docs/ASSET_STREAMING.md) are not downloaded or linked here:
+    /// the game fetches them by SHA-256 into the same cache when it needs them. A broken download keeps its part file
+    /// (&lt;sha256&gt;.part, opened by one writer at a time) and resumes with an HTTP range on the next try.
     /// </summary>
     public static class ContentSync
     {
@@ -97,8 +115,11 @@ namespace Day8.Launcher
         private static readonly HttpClient Http = new HttpClient(new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.GZip }) { Timeout = TimeSpan.FromMinutes(30) };
         static ContentSync() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Day8Launcher/0.3");
 
-        public static string CacheDir() => Path.Combine(Day8Profile.DataDir(), "cache");
-        public static string ServerDir(string serverId) => Path.Combine(Day8Profile.DataDir(), "servers", Safe(serverId));
+        /// <summary>The launcher's data folder for downloads (tests point it elsewhere); null = Day8Profile.DataDir().</summary>
+        public static string DataRoot;
+        private static string Root => DataRoot ?? Day8Profile.DataDir();
+        public static string CacheDir() => Path.Combine(Root, "cache");
+        public static string ServerDir(string serverId) => Path.Combine(Root, "servers", Safe(serverId));
         public static string CachePath(string sha) => Path.Combine(CacheDir(), sha.Substring(0, 2), sha);
 
         /// <summary>The server's files changed while we were reading them (it rebuilt its file list).</summary>
@@ -153,8 +174,18 @@ namespace Day8.Launcher
                 }
             }
 
-            // 1. Download what is not in the cache yet (each unique file once).
-            var unique = manifest.Packs.SelectMany(p => p.Files).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()).ToList();
+            // 1. Download what is not in the cache yet (each unique file once). Files on demand wait for the game; a file
+            //    one pack needs at the join comes now, even when another pack has it on demand.
+            var unique = manifest.Packs.SelectMany(p => p.Files).Where(f => !f.Demand).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()).ToList();
+            foreach (var f in unique) result.JoinShas.Add(f.Sha256.ToLowerInvariant());
+            foreach (var f in manifest.Packs.SelectMany(p => p.Files).Where(f => f.Demand).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()))
+            {
+                if (result.JoinShas.Contains(f.Sha256.ToLowerInvariant())) continue;
+                result.DemandFiles++;
+                result.DemandBytes += f.Size;
+                var c = CachePath(f.Sha256.ToLowerInvariant());
+                if (File.Exists(c) && new FileInfo(c).Length == f.Size) result.DemandCached++;
+            }
             var prog = new SyncProgress { TotalBytes = unique.Sum(f => f.Size), TotalFiles = unique.Count };
             var missing = new ConcurrentQueue<ContentFileInfo>();
             foreach (var f in unique)
@@ -187,7 +218,7 @@ namespace Day8.Launcher
             foreach (var p in manifest.Packs)
             {
                 var dir = Path.Combine(packsDir, p.Kind == "resource" ? "resources" : "mods", p.Name);
-                foreach (var f in p.Files)
+                foreach (var f in p.Files.Where(f => !f.Demand || result.JoinShas.Contains(f.Sha256.ToLowerInvariant())))
                 {
                     var at = Path.Combine(dir, f.Path.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(at));
@@ -228,10 +259,27 @@ namespace Day8.Launcher
                     result.PauseMenu = Path.Combine(dir, p.PauseMenu.Replace('/', Path.DirectorySeparatorChar));
             }
             File.WriteAllBytes(Path.Combine(serverDir, "manifest.json"), raw);
+            // The join's files are in use: the cache cleanup removes the least recently used files first.
+            foreach (var sha in result.JoinShas) MarkUsed(CachePath(sha));
+            result.CacheDir = CacheDir();
+            result.ContentUrl = baseUrl;
             result.TotalBytes = prog.TotalBytes;
             result.DownloadedBytes = prog.DownloadBytes;
             result.Packs = manifest.Packs.Count;
             return result;
+        }
+
+        /// <summary>Marks a cached file as used now (its last access time, set on purpose: also on disks without access times).</summary>
+        public static void MarkUsed(string path)
+        {
+            try { if (File.Exists(path)) File.SetLastAccessTimeUtc(path, DateTime.UtcNow); } catch { }
+        }
+
+        /// <summary>The part file of a download, opened by this process alone (null: another program is writing it).</summary>
+        private static FileStream OpenPart(string part)
+        {
+            try { return new FileStream(part, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { return null; }
         }
 
         private static async Task Download(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct)
@@ -239,45 +287,73 @@ namespace Day8.Launcher
             var sha = f.Sha256.ToLowerInvariant();
             var target = CachePath(sha);
             Directory.CreateDirectory(Path.GetDirectoryName(target));
-            var part = target + ".part" + Environment.ProcessId;
+            // One part file per file, kept when a download breaks off: the next try (or the next join) resumes it.
+            var part = target + ".part";
             for (int attempt = 1; ; attempt++)
             {
                 long counted = 0;
                 try
                 {
-                    using (var resp = await Http.GetAsync(baseUrl + "files/" + sha, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+                    bool good;
+                    using (var dst = OpenPart(part) ?? throw new IOException($"{f.Path}: another program is downloading this file"))
+                    using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                     {
-                        var code = (int)resp.StatusCode;
-                        if (code == 404 || code == 409 || code == 410)
-                            throw new StaleContentException($"{f.Path} is no longer on the server (its files changed); try again");
-                        resp.EnsureSuccessStatusCode();
-                        using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                        using var dst = File.Create(part);
-                        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         var buf = new byte[256 * 1024];
+                        // What the part already holds counts (hash and progress); a part longer than the file is stale.
+                        if (dst.Length > f.Size) dst.SetLength(0);
+                        long have = 0;
+                        dst.Position = 0;
                         int n;
-                        while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                        while (have < dst.Length && (n = await dst.ReadAsync(buf, 0, (int)Math.Min(buf.Length, dst.Length - have), ct).ConfigureAwait(false)) > 0)
                         {
-                            await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
                             hasher.AppendData(buf, 0, n);
-                            counted += n; onBytes(n);
+                            have += n;
                         }
-                        var got = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-                        if (got != sha || dst.Length != f.Size) throw new IOException($"{f.Path}: download damaged (hash mismatch)");
+                        counted += have; onBytes(have);
+                        if (have < f.Size)
+                        {
+                            using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "files/" + sha);
+                            if (have > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(have, null);
+                            using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                            var code = (int)resp.StatusCode;
+                            if (code == 404 || code == 409 || code == 410)
+                                throw new StaleContentException($"{f.Path} is no longer on the server (its files changed); try again");
+                            if (code == 416) { dst.SetLength(0); throw new IOException($"{f.Path}: the server refused to resume; starting over"); }
+                            resp.EnsureSuccessStatusCode();
+                            if (have > 0 && !(code == 206 && resp.Content.Headers.ContentRange?.From == have))
+                            {
+                                // A server without ranges (an older Day8Core) sent the whole file: start over.
+                                if (code != 200) throw new IOException($"{f.Path}: the server answered {code} to a resume");
+                                onBytes(-have); counted -= have;
+                                have = 0;
+                                dst.SetLength(0);
+                                hasher.GetHashAndReset();
+                            }
+                            dst.Position = have;
+                            using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                            while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                            {
+                                if (have + n > f.Size) throw new IOException($"{f.Path}: the server sent more than its file list says");
+                                await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
+                                hasher.AppendData(buf, 0, n);
+                                have += n;
+                                counted += n; onBytes(n);
+                            }
+                        }
+                        if (dst.Length < f.Size) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.Size} bytes");
+                        good = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant() == sha;
+                        if (!good) dst.SetLength(0);   // damaged: the next try starts over
                     }
-                    File.Move(part, target, true);
+                    if (!good) throw new IOException($"{f.Path}: download damaged (hash mismatch)");
+                    try { File.Move(part, target, true); }
+                    catch (IOException) when (File.Exists(target) && new FileInfo(target).Length == f.Size) { try { File.Delete(part); } catch { } }
                     return;
                 }
                 catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && e is not StaleContentException)
                 {
+                    // The part file stays: the next try resumes where this one stopped.
                     onBytes(-counted);
-                    try { File.Delete(part); } catch { }
                     await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { File.Delete(part); } catch { }
-                    throw;
                 }
             }
         }

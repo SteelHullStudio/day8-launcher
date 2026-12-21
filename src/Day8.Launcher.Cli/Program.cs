@@ -354,6 +354,10 @@ internal static class Program
         });
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");
+        if (r.DemandFiles > 0)
+            Console.WriteLine($"On demand: {r.DemandFiles} bundle(s), {ContentSync.FormatSize(r.DemandBytes)} ({r.DemandCached} already in the cache); the game fetches the others when they are needed.");
+        var limitGb = LauncherSettings.Load().CacheLimitGB;
+        if (limitGb > 0) Housekeeping.TrimCache(limitGb * (1L << 30), r.JoinShas);
         return r;
     }
 

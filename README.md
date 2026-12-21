@@ -54,6 +54,14 @@ dotnet run --project src/Day8.Launcher.Cli -- convert <mod|folder|zip> --lua [--
 
 Servers with their own HTML screens (HUD, menus, character creator) need **Day8 NUI**, the HTML engine. The launcher shows its size and downloads it the first time. That is about 210 MB, about 490 MB on disk, kept once for all servers. A stopped download continues next time. You can also join without it; the server's screens then do not show. `day8-launcher nui` shows the installed version, `--no-nui` on `join` skips it, and the licences are under Settings → About.
 
+## A server's files
+Before a join the launcher downloads the server's files into one cache for all servers, each file checked by its
+SHA-256, and downloads only what is new. A stopped download continues where it stopped. Big models a server marks
+"on demand" are not part of the join: the game fetches each one in the background when something near you needs it,
+into the same cache, and shows a simple stand-in until then. The cache stays under 20 GB (`CacheLimitGB` in the
+settings file, 0 = no limit): before a start, the files used least recently go first, never the files of the server
+you join. Settings → Storage shows how much is kept and can empty it.
+
 ## Singleplayer
 Singleplayer is a Day8 server on your own PC: the launcher starts the game as a dedicated server (`7DaysToDie.exe -dedicated`, from the Day8 profile, without a window), waits until the world is ready, and the game joins it like any Day8 server. Resources, HTML screens, content downloads and live resource restarts work exactly as on a server.
 - Everything lives in the Day8 data folder: `singleplayer/` (the server's saves in `userdata/`, its `resources/`, `day8.cfg`, `serverconfig.xml`, logs) and `profile/` (the game's settings and profiles for Day8 singleplayer). Your normal saves and settings are not touched.

@@ -1258,7 +1258,11 @@ namespace Day8.Launcher.App
                         extraArgs.AddRange(sync.GameArgs());
                         _filesBar.Value = 1;
                         _filesText.Text = $"Up to date: {sync.Packs} pack(s), {ContentSync.FormatSize(sync.TotalBytes)}" +
-                                          (sync.DownloadedBytes > 0 ? $" ({ContentSync.FormatSize(sync.DownloadedBytes)} downloaded now)." : ".");
+                                          (sync.DownloadedBytes > 0 ? $" ({ContentSync.FormatSize(sync.DownloadedBytes)} downloaded now)." : ".") +
+                                          (sync.DemandFiles > sync.DemandCached ? $" {ContentSync.FormatSize(sync.DemandBytes)} of models come in the game when they are needed." : "");
+                        // The cache stays under its limit (the least recently used files go; this server's join files stay).
+                        var limitGb = _settings.CacheLimitGB;
+                        if (limitGb > 0) await Task.Run(() => Housekeeping.TrimCache(limitGb * (1L << 30), sync.JoinShas));
                         // Day8 NUI is part of Day8: every server gets it, no question asked.
                         var nui = await EnsureNui();
                         if (nui == null)

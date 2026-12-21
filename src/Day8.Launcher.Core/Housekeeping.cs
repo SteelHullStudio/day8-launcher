@@ -75,6 +75,53 @@ namespace Day8.Launcher
             return freed;
         }
 
+        /// <summary>
+        /// Keeps the shared download cache under <paramref name="limitBytes"/>: the files used least recently go first (their
+        /// last access time, which the launcher sets for a join's files and the game for a bundle on demand it loads). Files
+        /// in <paramref name="keep"/> (the joining server's own) stay; part files of broken downloads older than 7 days go.
+        /// Nothing happens while the game runs: it may be fetching into the cache. Returns the bytes freed.
+        /// </summary>
+        public static long TrimCache(long limitBytes, ICollection<string> keep = null)
+        {
+            if (GameStarter.AlreadyRunning()) return 0;
+            var freed = TrimCacheIn(ContentSync.CacheDir(), limitBytes, keep, DateTime.UtcNow, out var removed);
+            if (freed > 0) LauncherLog.Write($"housekeeping: the download cache was over {ContentSync.FormatSize(limitBytes)}: {removed} file(s) used least recently removed ({ContentSync.FormatSize(freed)})");
+            return freed;
+        }
+
+        /// <summary>The cleanup itself, for one cache folder (&lt;cache&gt;/&lt;ab&gt;/&lt;sha256&gt;); only files named by their hash are touched.</summary>
+        public static long TrimCacheIn(string cacheDir, long limitBytes, ICollection<string> keep, DateTime nowUtc, out int removed)
+        {
+            removed = 0;
+            if (string.IsNullOrEmpty(cacheDir) || !Directory.Exists(cacheDir)) return 0;
+            long freed = 0, total = 0;
+            var files = new List<FileInfo>();
+            foreach (var f in new DirectoryInfo(cacheDir).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+            {
+                var name = f.Name;
+                // <sha256>.part, and <sha256>.part<process id> from older launchers
+                if (name.Length >= 69 && IsSha(name.Substring(0, 64)) && string.CompareOrdinal(name, 64, ".part", 0, 5) == 0 && name.Skip(69).All(char.IsDigit))
+                {
+                    if (f.LastWriteTimeUtc < nowUtc.AddDays(-7)) { try { var len = f.Length; f.Delete(); freed += len; removed++; } catch { } }
+                    else total += f.Length;
+                    continue;
+                }
+                if (!IsSha(name)) continue;
+                files.Add(f);
+                total += f.Length;
+            }
+            if (limitBytes <= 0 || total <= limitBytes) return freed;
+            foreach (var f in files.OrderBy(f => f.LastAccessTimeUtc > f.LastWriteTimeUtc ? f.LastAccessTimeUtc : f.LastWriteTimeUtc))
+            {
+                if (total <= limitBytes) break;
+                if (keep != null && keep.Contains(f.Name)) continue;
+                try { var len = f.Length; f.Delete(); total -= len; freed += len; removed++; } catch { }
+            }
+            return freed;
+        }
+
+        private static bool IsSha(string s) => s.Length == 64 && s.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+
         /// <summary>Removes every downloaded server file; servers download what they need again on the next join.</summary>
         public static long ClearDownloads()
         {

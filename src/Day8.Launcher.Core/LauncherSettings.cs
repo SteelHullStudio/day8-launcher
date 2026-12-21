@@ -23,6 +23,8 @@ namespace Day8.Launcher
 
         /// <summary>Open maximised (the full-screen client); false opens a normal window.</summary>
         public bool StartMaximized { get; set; } = true;
+        /// <summary>The download cache (servers' files, bundles on demand) stays under this many GB; the least recently used go first. 0 = no limit.</summary>
+        public int CacheLimitGB { get; set; } = 20;
         /// <summary>Server ids the player starred.</summary>
         public List<string> Favorites { get; set; } = new List<string>();
         /// <summary>Servers the player joined, newest first.</summary>
