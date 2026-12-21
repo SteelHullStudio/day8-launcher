@@ -118,6 +118,7 @@ internal static class Program
                 case "mods": return Mods(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
                 case "solo": return await Solo(args);
                 case "convert": return Convert(args);
+                case "diagnose": return Diagnose(args);
                 default:
                     Console.WriteLine("day8-launcher info               what was found: Steam, 7 Days to Die, Proton\n" +
                                       "day8-launcher update             install the newest launcher  [--channel stable|development]\n" +
@@ -132,6 +133,9 @@ internal static class Program
                                       "day8-launcher solo [--name <game>] [--world <world>|RWG] [--server-only] [--dry-run]\n" +
                                       "                                 singleplayer: a Day8 server on this PC, then the game joins it\n" +
                                       "day8-launcher solo status|stop|worlds\n" +
+                                      "day8-launcher diagnose [log] [--server-log <file>] [--conflicts] [--all]\n" +
+                                      "                                 what went wrong in the last game (crash, mods, resources) and conflicts between your\n" +
+                                      "                                 singleplayer resources, with what to do; only files on this PC are read\n" +
                                       "                                 turn an XML mod into a Day8 resource: Legacy XML (default) or Lua");
                     return cmd == "help" ? 0 : 2;
             }
@@ -423,7 +427,8 @@ internal static class Program
         if (code.Count > 0) { Console.WriteLine(CodeModGuard.Describe(code)); Console.WriteLine("Remove them from the Day8 profile first."); return 4; }
 
         var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, null, SelfUpdate.NormalizeChannel(LauncherSettings.Load().UpdateChannel));
-        o.Ensure = LocalServer.EnsureList();
+        // The player's load order rules (picked as fixes in the launcher's conflict check) apply here too.
+        o.Ensure = LoadOrder.Apply(LocalServer.EnsureList(), LoadOrder.Read());
         var old = LocalServer.Running();
         var reuse = LocalServer.CanReuse(old, o, ver);
         if (old != null && !reuse) { Console.WriteLine("A singleplayer server still runs with another game or other resources; stopping it first."); await LocalServer.StopAsync(old, TimeSpan.FromSeconds(60), Console.WriteLine); }
@@ -493,6 +498,80 @@ internal static class Program
             Console.WriteLine($"{Trim(m.Name, 33),-34}{m.Kind.ToString().ToLowerInvariant(),-10}{m.Source,-10}{details}");
         }
         return 0;
+    }
+
+    /// <summary>
+    /// day8-launcher diagnose [log] [--server-log file] [--conflicts] [--all]: the crash and conflict check. Without a log: the
+    /// game's newest log (and the singleplayer server's, when the last game was singleplayer), then the conflict check of the
+    /// singleplayer resources that are on. --conflicts: only that. --all: also notes. Exit code 1 when something is wrong.
+    /// </summary>
+    private static int Diagnose(string[] args)
+    {
+        string Opt(string name) => args.SkipWhile(a => a != name).Skip(1).FirstOrDefault();
+        var log = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--") && a != Opt("--server-log"));
+        var serverLog = Opt("--server-log");
+        var onlyConflicts = args.Contains("--conflicts");
+        var all = args.Contains("--all");
+        var g = LauncherSettings.Load().Detect();
+        var order = LoadOrder.Apply(LocalServer.EnsureList(), LoadOrder.Read());
+        var catalog = ContentCatalog.ForSingleplayer(g, order);
+        var bad = false;
+        void Print(CheckReport r, string heading)
+        {
+            Console.WriteLine($"== {heading}: {r.Summary()}");
+            foreach (var grp in r.Groups())
+            {
+                var shown = grp.Findings.Where(f => all || f.Severity <= Severity.Warning).ToList();
+                if (shown.Count == 0) continue;
+                Console.WriteLine();
+                Console.WriteLine(CheckReport.GroupTitle(grp));
+                foreach (var f in shown)
+                {
+                    Console.WriteLine($"  [{f.Severity.ToString().ToUpperInvariant()}] {f.Title}{(f.Count > 1 && f.AlsoAbout.Count == 0 ? $" ({f.Count}x)" : "")}");
+                    if (!string.IsNullOrEmpty(f.Detail)) Console.WriteLine("    " + f.Detail);
+                    foreach (var l in f.Lines.Take(4)) Console.WriteLine("    > " + l);
+                    var fixes = f.Fixes.Where(x => x.Kind != FixKind.CopyReport).Select(x => x.Kind == FixKind.OpenFile || x.Kind == FixKind.OpenFolder ? $"{x.Label}: {x.Path}" : x.Label).ToList();
+                    if (fixes.Count > 0) Console.WriteLine("    what you can do: " + string.Join(" | ", fixes));
+                }
+            }
+            if (r.OtherErrors > 0) Console.WriteLine($"\n{r.OtherErrors} other error line(s) came from the game itself, not from a mod or resource.");
+            if (r.Unsure > 0) Console.WriteLine($"{r.Unsure} change(s) depend on things only the game knows and were not checked.");
+            Console.WriteLine();
+            bad |= r.HasProblems;
+        }
+        if (!onlyConflicts)
+        {
+            CheckReport r;
+            if (log != null || serverLog != null)
+            {
+                var on = new HashSet<string>(catalog.Entries.Where(e => e.On).Select(e => e.Name), StringComparer.OrdinalIgnoreCase);
+                var cfg = g.GameDir != null ? System.IO.Path.Combine(g.GameDir, "Data", "Config") : null;
+                var index = new ContentIndex(catalog, ModContent.GameFiles(cfg), on.Contains, XmlConditions.Human(GameVersion.MajorMinor(g)));
+                var running = GameStarter.GameProcesses().Any();
+                r = log != null ? GameLogCheck.Analyze(log, new GameLogCheck.Options { Index = index, GameEnded = !running }) : null;
+                if (serverLog != null) r = GameLogCheck.Merge(r, GameLogCheck.Analyze(serverLog, new GameLogCheck.Options { Server = true, Index = index, GameEnded = !running }));
+                CrashCheck.Collapse(r);
+                CrashCheck.PlanFixes(r, catalog);
+            }
+            else
+            {
+                // The last game the launcher started (or, without one, the newest log of the last half day).
+                var s = CrashCheck.PendingSession() ?? LastSession() ?? new CrashCheck.Session { What = "the last game", Started = DateTime.UtcNow - TimeSpan.FromHours(12) };
+                r = GameLogs.CheckGame(g, s, s.What == "singleplayer" ? catalog : new ContentCatalog { Singleplayer = false }, ended: !GameStarter.GameProcesses().Any());
+            }
+            if (r == null) Console.WriteLine("No game log found for the last game (none written in the last 12 hours).\n");
+            else Print(r, "The last game (" + string.Join(", ", r.Logs.Select(System.IO.Path.GetFileName)) + ")");
+        }
+        var c = ConflictCheck.Run(catalog, order, g.GameDir != null ? System.IO.Path.Combine(g.GameDir, "Data", "Config") : null, XmlConditions.Human(GameVersion.MajorMinor(g)));
+        Print(c, $"Conflicts between the {c.Sources} singleplayer resource(s) with game content that are on");
+        return bad ? 1 : 0;
+    }
+
+    /// <summary>The last game the launcher noted, also when it was checked already.</summary>
+    private static CrashCheck.Session LastSession()
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<CrashCheck.Session>(System.IO.File.ReadAllText(CrashCheck.SessionPath())); }
+        catch { return null; }
     }
 
     /// <summary>day8-launcher convert &lt;mod|folder|zip&gt; [--lua] [--out dir] [--check] [--replace]</summary>

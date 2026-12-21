@@ -113,6 +113,7 @@ namespace Day8.Launcher.App
             {
                 LauncherLog.Write("window opened");
                 _ = UpdateNui().ContinueWith(_ => Housekeeping.CleanOldVersions());
+                _ = CheckPendingGame();   // a game started before the launcher was closed: its logs are checked now
                 await Refresh();
             };
             Dispatcher.UIThread.UnhandledException += (_, e) => { LauncherLog.Write("UI error: " + e.Exception); SetStatus("Something went wrong: " + e.Exception.Message + " (see launcher.log)", warn: true); e.Handled = true; };
@@ -1293,7 +1294,12 @@ namespace Day8.Launcher.App
                 var r = await Task.Run(() => GameStarter.StartDetached(start, ip, port, null, server?.Name, false, loadscreen, extraArgs));
                 await GameStarter.WaitForGame(r, 90, s => Dispatcher.UIThread.Post(() => SetStatus($"Waiting for 7 Days to Die… {s + 1} s", busyIndicator: true)));
                 if (r.GameRunning)
+                {
                     SetStatus(ip == null ? "7 Days to Die is running. You can close the launcher." : "7 Days to Die is running and connects by itself. You can close the launcher.");
+                    // Once the game has ended its log is checked (crash and conflict check), now or at the launcher's next start.
+                    CrashCheck.StartSession("server", server?.Name ?? address);
+                    _ = WatchGameEnd("server");
+                }
                 else
                     ShowError(new LaunchFailure("you", "7 Days to Die did not start", $"{r.Problem}\nLog: {r.LogPath}",
                         "Check that Steam is running and that you are logged in.",

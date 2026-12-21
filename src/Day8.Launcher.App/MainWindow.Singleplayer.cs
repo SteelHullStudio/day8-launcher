@@ -66,6 +66,9 @@ namespace Day8.Launcher.App
                 page.Children.Add(Card(row, accentEdge: true));
             }
 
+            // What the last game's logs say (a crash, a mod or resource with errors), until the player closes it
+            if (LastGameCard() is Control lastGame) page.Children.Add(lastGame);
+
             // Continue a saved game
             var saves = LocalServer.Saves();
             page.Children.Add(Heading2("Your worlds"));
@@ -135,14 +138,28 @@ namespace Day8.Launcher.App
             {
                 resList.Children.Clear();
                 var res = LocalServer.Resources();
+                var rules = LoadOrder.Read();
                 if (res.Count == 0) resList.Children.Add(new TextBlock { Text = "No resources yet. Convert one of your mods below, or put Day8 resources in the resources folder.", Foreground = Muted, TextWrapping = TextWrapping.Wrap });
                 foreach (var r in res)
                 {
                     // A TextBlock, not a string: a string's first "_" would be taken as a keyboard shortcut marker.
                     var cb = new CheckBox { Content = new TextBlock { Text = r.name + (r.converted ? "  (converted mod)" : ""), Foreground = Fg }, IsChecked = r.on };
                     var n = r.name;
-                    cb.IsCheckedChanged += (_, __) => LocalServer.SetResourceOn(n, cb.IsChecked == true);
-                    resList.Children.Add(cb);
+                    cb.IsCheckedChanged += (_, __) => { LocalServer.SetResourceOn(n, cb.IsChecked == true); RefreshConflicts(); };
+                    var after = LoadOrder.AfterOf(n, rules);
+                    if (after.Count == 0) { resList.Children.Add(cb); continue; }
+                    // A load order rule the player picked as a fix: shown with a way back.
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { cb } };
+                    foreach (var a in after)
+                    {
+                        row.Children.Add(new TextBlock { Text = "loads after " + a, Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+                        var undo = new Button { Content = "Undo", FontSize = 11, Padding = new Thickness(8, 1), VerticalAlignment = VerticalAlignment.Center };
+                        ToolTip.SetTip(undo, $"Load {n} in its own place again");
+                        var earlier = a;
+                        undo.Click += (_, __) => { LoadOrder.Remove(n, earlier); FillResources(); RefreshConflicts(); };
+                        row.Children.Add(undo);
+                    }
+                    resList.Children.Add(row);
                 }
                 // what is in the folder but is no resource, and what to do about it
                 foreach (var (name, why) in LocalServer.NotResources())
@@ -156,6 +173,7 @@ namespace Day8.Launcher.App
             reload.Click += (_, __) =>
             {
                 var count = FillResources();
+                RefreshConflicts();
                 SetStatus($"Resources folder read again: {count} resource(s).");
             };
             var openRes = new Button { Content = "Open the resources folder" };
@@ -164,6 +182,15 @@ namespace Day8.Launcher.App
             findRes.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/resources/");
             resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { reload, openRes, findRes } });
             page.Children.Add(Card(resPanel));
+
+            // The resources' XML against each other and against the game, before the next start
+            page.Children.Add(Heading2("Conflicts"));
+            page.Children.Add(new TextBlock
+            {
+                Text = "The launcher compares what the resources that are on change in the game: two changing the same thing, a change that finds nothing, something one needs that nothing adds. Only files on this PC are read; nothing is sent anywhere.",
+                Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
+            });
+            page.Children.Add(ConflictsSection());
 
             // The player's own mods
             page.Children.Add(Heading2("Your mods"));
@@ -431,6 +458,10 @@ namespace Day8.Launcher.App
                     }
                 }
 
+                // The resources' XML against each other and the game: what would break the game is asked about first.
+                SetStatus("Checking your resources…", busyIndicator: true);
+                if (!await CheckBeforeStart(_game)) { SetStatus("Stopped: nothing was started. The fixes are on this page."); return; }
+
                 SetStatus("Getting Day8 ready…", busyIndicator: true);
                 string coreDir, coreVersion;
                 try { (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), null, SelfUpdate.NormalizeChannel(_settings.UpdateChannel)); }
@@ -439,7 +470,7 @@ namespace Day8.Launcher.App
                     throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
                         "Check your internet connection and press Retry.", "Day8Core is downloaded once; after that singleplayer also starts without internet.");
                 }
-                o.Ensure = LocalServer.EnsureList();
+                o.Ensure = SoloOrder();
                 // A server left from before: the same game is joined again as it is; anything else is stopped first.
                 var old = LocalServer.Running();
                 var reuse = LocalServer.CanReuse(old, o, coreVersion);
@@ -473,6 +504,8 @@ namespace Day8.Launcher.App
                         "Check your internet connection and press Retry.");
                 extra.Add(NuiPackage.GameArg(nui));
                 var loadscreen = sync.Loadscreen ?? GameStarter.FindLoadscreen(sync.ResourceDirs);
+                // Its logs are checked once it has ended (the crash and conflict check).
+                CrashCheck.StartSession("singleplayer", o.GameName);
                 var r = await Task.Run(() => GameStarter.StartDetached(shadow, "127.0.0.1", state.Port, null, $"{o.GameName} (singleplayer)", false, loadscreen, extra));
                 await GameStarter.WaitForGame(r, 90, sec => Dispatcher.UIThread.Post(() => SetStatus($"Waiting for 7 Days to Die… {sec + 1} s", busyIndicator: true)));
                 if (!r.GameRunning)
@@ -502,6 +535,8 @@ namespace Day8.Launcher.App
                 for (int i = 0; i < 60 && LocalServer.Running() != null; i++) await Task.Delay(1000);
                 if (LocalServer.Running() is LocalServerState s && s.Started == state.Started)
                     await LocalServer.StopAsync(s, TimeSpan.FromSeconds(60));
+                // The game's and the server's logs, now that both have ended: crashes and errors, per mod or resource.
+                if (CrashCheck.PendingSession() is CrashCheck.Session played && played.What == "singleplayer") await CheckAfterGame(played);
                 Dispatcher.UIThread.Post(() => { if (_view == "solo") Navigate("solo"); });
             }
             catch (Exception e) { LauncherLog.Write("singleplayer watch: " + e.Message); }

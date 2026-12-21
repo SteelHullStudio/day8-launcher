@@ -7,7 +7,8 @@ What it does:
 - downloads a server's mods automatically;
 - starts 7 Days to Die (without EAC) and connects;
 - singleplayer: your own world on a Day8 server on your PC;
-- turns XML mods into Day8 resources (Lua, or Legacy XML).
+- turns XML mods into Day8 resources (Lua, or Legacy XML);
+- after a crash, says which mod or resource caused it, and before a start, which of your resources clash.
 
 It runs on Windows and on Linux (through Proton).
 
@@ -50,6 +51,7 @@ dotnet run --project src/Day8.Launcher.Cli -- join <server id>
 dotnet run --project src/Day8.Launcher.Cli -- solo --name "My World"      # singleplayer
 dotnet run --project src/Day8.Launcher.Cli -- mods                        # your mods, and what each is to Day8
 dotnet run --project src/Day8.Launcher.Cli -- convert <mod|folder|zip> --lua [--check] [--game-version 3.5]
+dotnet run --project src/Day8.Launcher.Cli -- diagnose [log] [--conflicts]  # the last game's problems and your resources' conflicts
 ```
 
 Servers with their own HTML screens (HUD, menus, character creator) need **Day8 NUI**, the HTML engine. The launcher shows its size and downloads it the first time. That is about 210 MB, about 490 MB on disk, kept once for all servers. A stopped download continues next time. You can also join without it; the server's screens then do not show. `day8-launcher nui` shows the installed version, `--no-nui` on `join` skips it, and the licences are under Settings → About.
@@ -81,6 +83,12 @@ The Singleplayer page lists the mods in your game's `Mods` folders (and any fold
 - **Code mods:** Day8 never runs them. A few small fixes (for POI packs) Day8Core does itself; for those the Lua conversion leaves the DLL out and switches the matching Day8 game option on.
 
 Converted mods go to `singleplayer/resources/[legacy]/`; copy one into a server's `resources/` folder and `ensure` it to use it there.
+
+## Crash and conflict check
+Mods and resources that do not get along are hard to find. The launcher reads the files on your PC and says it in plain words, per mod or resource, with the lines that show it and fixes you can pick. Nothing is sent anywhere; **Copy report** copies it when you want to share it.
+- **After a game** (singleplayer, or a server you joined through the launcher): once the game has ended, the launcher reads its log (`Player.log`; on Linux inside the game's Proton prefix) and, in singleplayer, the local server's log. It recognises a crash (and where: the graphics driver, Day8 NUI, the game's scripts), running out of memory, XML changes of a mod that did not apply or broke, a config file the game could not load and the item, block or entity class that was missing, files of a mod that is not loaded, a mod with code, and errors of Day8 resources (with the Lua file and line). A crash opens the report at once; otherwise it waits on the Singleplayer page. A game that ended while the launcher was closed is checked at its next start.
+- **Before a start:** the Singleplayer page replays what every resource that is on changes in the game's own config files, in load order: two changing the same value differently, one removing what another adds or changes, two adding the same item or block, a change that finds nothing (and who would add it: a resource that loads later or is off, a mod not converted yet), an item, block, entity class or recipe ingredient that nothing adds (the game would stop loading), files of a mod that is not on, and XML the game refuses. What would break the game is asked about before the start.
+- **Fixes:** turn a resource off or on, load it after another (shown under Resources, with Undo; stored in `singleplayer/load-order.txt`), convert a mod, convert a Legacy XML resource to Lua again, open the file at the line.
 
 ## How it starts the game
 - **Day8 profile:** a shadow game folder in the Day8 data folder. It links to the real install and has its own `Mods` folder, holding 0_TFP_Harmony, Day8Core and the server's mods. Your own mods and the real install are never touched. On Linux these are symbolic links; on Windows they are directory junctions, which need no administrator rights.
