@@ -283,7 +283,8 @@ namespace Day8.Launcher.App
                         AfterFix();
                         break;
                     case FixKind.LoadAfter:
-                        LoadOrder.SetAfter(x.Target, x.Other);
+                        var orderErr = LoadOrder.SetAfter(x.Target, x.Other);
+                        if (orderErr != null) { SetStatus(orderErr, warn: true); LauncherLog.Write("crash check fix failed: " + orderErr); break; }
                         Done(b, $"{x.Target} loads after {x.Other}");
                         SetStatus($"From the next start {x.Target} loads after {x.Other}.");
                         LauncherLog.Write($"crash check fix: {x.Target} after {x.Other}");

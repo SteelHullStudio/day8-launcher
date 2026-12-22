@@ -44,8 +44,10 @@ namespace Day8.Checks
         /// <summary>Singleplayer: next to the local server's day8.cfg, where Day8Core reads it too.</summary>
         public static string FilePath() => Path.Combine(LocalServer.Dir(), FileName);
         public static List<Rule> Read() => Read(FilePath());
-        public static void SetAfter(string later, string earlier) => SetAfter(later, earlier, FilePath());
-        public static void Remove(string later, string earlier) => Remove(later, earlier, FilePath());
+        /// <summary>Null when it worked, else why load-order.txt was not changed.</summary>
+        public static string SetAfter(string later, string earlier) => SetAfter(later, earlier, FilePath());
+        /// <summary>Null when it worked, else why load-order.txt was not changed.</summary>
+        public static string Remove(string later, string earlier) => Remove(later, earlier, FilePath());
     }
 
     /// <summary>The launcher keeps the last game's report and the game being played, and what "start anyway" accepted.</summary>

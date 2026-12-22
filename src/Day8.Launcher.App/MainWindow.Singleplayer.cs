@@ -157,7 +157,12 @@ namespace Day8.Launcher.App
                         var undo = new Button { Content = "Undo", FontSize = 11, Padding = new Thickness(8, 1), VerticalAlignment = VerticalAlignment.Center };
                         ToolTip.SetTip(undo, $"Load {n} in its own place again");
                         var earlier = a;
-                        undo.Click += (_, __) => { LoadOrder.Remove(n, earlier); FillResources(); RefreshConflicts(); };
+                        undo.Click += (_, __) =>
+                        {
+                            var err = LoadOrder.Remove(n, earlier);
+                            if (err != null) { SetStatus(err, warn: true); return; }
+                            FillResources(); RefreshConflicts();
+                        };
                         row.Children.Add(undo);
                     }
                     resList.Children.Add(row);

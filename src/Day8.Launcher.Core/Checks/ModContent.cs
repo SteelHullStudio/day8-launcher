@@ -62,8 +62,38 @@ namespace Day8.Checks
         public int Unsure;
 
         public string Name => Entry?.Name;
-        public bool Mentions(string token) =>
-            !string.IsNullOrEmpty(token) && Regex.IsMatch(Text.ToString(), @"(?<![A-Za-z0-9_\-.])" + Regex.Escape(token) + @"(?![A-Za-z0-9_\-])");
+
+        // The text as one string, made once (again only when Text grew), and the answer per name: a log with thousands of
+        // "unknown block" lines asks for the same few names again and again.
+        private string _all;
+        private int _allLength = -1;
+        private readonly Dictionary<string, bool> _mentions = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        /// <summary>Whether its XML or Lua names <paramref name="token"/> as a whole name (not part of a longer one).</summary>
+        public bool Mentions(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            lock (_mentions)
+            {
+                if (_allLength != Text.Length) { _all = Text.ToString(); _allLength = Text.Length; _mentions.Clear(); }
+                if (_mentions.TryGetValue(token, out var hit)) return hit;
+                hit = Names(_all, token);
+                if (_mentions.Count < 20000) _mentions[token] = hit;
+                return hit;
+            }
+        }
+
+        private static bool NamePart(char c) => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+
+        private static bool Names(string all, string token)
+        {
+            for (int i = all.IndexOf(token, StringComparison.Ordinal); i >= 0; i = all.IndexOf(token, i + 1, StringComparison.Ordinal))
+            {
+                var end = i + token.Length;
+                if ((i == 0 || !(NamePart(all[i - 1]) || all[i - 1] == '.')) && (end >= all.Length || !NamePart(all[end]))) return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>
