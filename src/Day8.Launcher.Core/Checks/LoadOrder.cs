@@ -22,6 +22,14 @@ namespace Day8.Checks
             public override string ToString() => $"{Later} after {Earlier}";
         }
 
+        /// <summary>
+        /// One lock for every change of the files next to day8.cfg (day8.cfg itself in day8-core, load-order.txt), so two
+        /// changes at the same moment both land.
+        /// </summary>
+        public static readonly object FileLock = new object();
+
+        private const string Header = "# Load order: each line loads a resource after another (written by the Day8 Launcher or the admin panel).";
+
         public static List<Rule> Read(string file)
         {
             var list = new List<Rule>();
@@ -30,38 +38,74 @@ namespace Day8.Checks
                 if (string.IsNullOrEmpty(file) || !File.Exists(file)) return list;
                 foreach (var raw in File.ReadAllLines(file))
                 {
-                    var l = raw.Trim();
-                    if (l.Length == 0 || l.StartsWith("#")) continue;
-                    var i = l.IndexOf(" after ", StringComparison.OrdinalIgnoreCase);
-                    if (i <= 0) continue;
-                    var r = new Rule { Later = l.Substring(0, i).Trim(), Earlier = l.Substring(i + 7).Trim() };
-                    if (r.Later.Length > 0 && r.Earlier.Length > 0 && !r.Later.Equals(r.Earlier, StringComparison.OrdinalIgnoreCase)) list.Add(r);
+                    var r = Parse(raw);
+                    if (r != null) list.Add(r);
                 }
             }
             catch { }
             return list;
         }
 
-        private static void Write(List<Rule> rules, string file)
+        /// <summary>The rule on one line of the file, or null (a comment, an empty line, something else).</summary>
+        private static Rule Parse(string raw)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));
-            File.WriteAllLines(file, new[] { "# Load order: each line loads a resource after another (written by the Day8 Launcher or the admin panel)." }.Concat(rules.Select(r => r.ToString())));
+            var l = (raw ?? "").Trim();
+            if (l.Length == 0 || l.StartsWith("#")) return null;
+            var hash = l.IndexOf('#');   // a note behind the rule ("b after a   # why"); names never hold '#'
+            if (hash > 0) l = l.Substring(0, hash).Trim();
+            var i = l.IndexOf(" after ", StringComparison.OrdinalIgnoreCase);
+            if (i <= 0) return null;
+            var r = new Rule { Later = l.Substring(0, i).Trim(), Earlier = l.Substring(i + 7).Trim() };
+            return r.Later.Length > 0 && r.Earlier.Length > 0 && !r.Later.Equals(r.Earlier, StringComparison.OrdinalIgnoreCase) ? r : null;
         }
 
-        /// <summary>Load <paramref name="later"/> after <paramref name="earlier"/>; the opposite rule, if any, goes.</summary>
-        public static void SetAfter(string later, string earlier, string file)
+        /// <summary>
+        /// Changes the file line by line: the owner's comments, empty lines and other rules stay as they are. Under
+        /// <see cref="FileLock"/>; the new text replaces the old file in one step. A file that cannot be read is not written:
+        /// the answer is the reason (null when it worked).
+        /// </summary>
+        private static string Change(string file, Func<List<string>, bool> change)
         {
-            var rules = Read(file);
-            rules.RemoveAll(r => Same(r, later, earlier) || Same(r, earlier, later));
-            rules.Add(new Rule { Later = later, Earlier = earlier });
-            Write(rules, file);
+            lock (FileLock)
+            {
+                List<string> lines;
+                try { lines = File.Exists(file) ? File.ReadAllLines(file).ToList() : new List<string> { Header }; }
+                catch (Exception e) { return $"{FileName} could not be read, so it was not changed: {e.Message}"; }
+                if (!change(lines)) return null;
+                var tmp = file + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));
+                    File.WriteAllLines(tmp, lines);
+                    if (File.Exists(file)) File.Replace(tmp, file, null);
+                    else File.Move(tmp, file);
+                    return null;
+                }
+                catch (Exception e) { return $"{FileName} could not be written: {e.Message}"; }
+                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+            }
         }
 
-        public static void Remove(string later, string earlier, string file)
+        /// <summary>
+        /// Load <paramref name="later"/> after <paramref name="earlier"/>; the opposite rule, if any, goes. Only those lines
+        /// change. Returns null, or why the file was not changed.
+        /// </summary>
+        public static string SetAfter(string later, string earlier, string file) => Change(file, lines =>
         {
-            var rules = Read(file);
-            if (rules.RemoveAll(r => Same(r, later, earlier)) > 0) Write(rules, file);
-        }
+            var at = -1;
+            for (int i = lines.Count - 1; i >= 0; i--)
+            {
+                var r = Parse(lines[i]);
+                if (r != null && (Same(r, later, earlier) || Same(r, earlier, later))) { lines.RemoveAt(i); at = i; }
+            }
+            var rule = new Rule { Later = later, Earlier = earlier }.ToString();
+            if (at >= 0) lines.Insert(at, rule); else lines.Add(rule);
+            return true;
+        });
+
+        /// <summary>Takes the one rule out; every other line stays. Returns null, or why the file was not changed.</summary>
+        public static string Remove(string later, string earlier, string file) => Change(file, lines =>
+            File.Exists(file) && lines.RemoveAll(l => { var r = Parse(l); return r != null && Same(r, later, earlier); }) > 0);
 
         private static bool Same(Rule r, string later, string earlier) =>
             r.Later.Equals(later ?? "", StringComparison.OrdinalIgnoreCase) && r.Earlier.Equals(earlier ?? "", StringComparison.OrdinalIgnoreCase);

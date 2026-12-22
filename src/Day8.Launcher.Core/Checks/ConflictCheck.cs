@@ -46,16 +46,35 @@ namespace Day8.Checks
 
         public SourceContent Get(string name) => Get(_catalog.Find(name));
 
-        /// <summary>Everything that adds tag:name (resources first, then the player's mods).</summary>
+        private readonly Dictionary<string, List<SourceContent>> _adds = new Dictionary<string, List<SourceContent>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<SourceContent>> _mentions = new Dictionary<string, List<SourceContent>>(StringComparer.Ordinal);
+
+        /// <summary>Everything that adds tag:name (resources first, then the player's mods). Asked once per name.</summary>
         public List<SourceContent> WhoAdds(string tag, string name)
         {
             if (string.IsNullOrEmpty(name)) return new List<SourceContent>();
+            var key = (tag ?? "") + "\n" + name;
+            lock (_adds) if (_adds.TryGetValue(key, out var known)) return new List<SourceContent>(known);
+            var found = WhoAddsNow(tag, name);
+            lock (_adds) if (_adds.Count < 20000) _adds[key] = found;
+            return new List<SourceContent>(found);
+        }
+
+        private List<SourceContent> WhoAddsNow(string tag, string name)
+        {
             bool Has(HashSet<string> set) => tag != null ? set.Contains(ModContent.Key(tag, name)) : set.Any(d => d.EndsWith(":" + name, StringComparison.Ordinal));
             return _catalog.Entries.OrderBy(e => e.Kind == SourceKind.Resource ? 0 : 1).Select(Get).Where(c => c != null && (Has(c.Defines) || Has(c.MaybeDefines))).ToList();
         }
 
         /// <summary>Everything whose XML or Lua names <paramref name="token"/>.</summary>
-        public List<SourceContent> WhoMentions(string token) => _catalog.Entries.Select(Get).Where(c => c != null && c.Mentions(token)).ToList();
+        public List<SourceContent> WhoMentions(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return new List<SourceContent>();
+            lock (_mentions) if (_mentions.TryGetValue(token, out var known)) return new List<SourceContent>(known);
+            var found = _catalog.Entries.Select(Get).Where(c => c != null && c.Mentions(token)).ToList();
+            lock (_mentions) if (_mentions.Count < 20000) _mentions[token] = found;
+            return new List<SourceContent>(found);
+        }
     }
 
     /// <summary>

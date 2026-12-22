@@ -45,6 +45,8 @@ namespace Day8.Checks
             public readonly List<string> More = new List<string>();
             /// <summary>Taken as the reason of the finding before it (the exception after "XML loader: ... failed").</summary>
             public bool Used;
+            /// <summary>Chat or a HUD report: what players wrote.</summary>
+            public bool Player;
         }
 
         private static readonly Regex HeadRx = new Regex(@"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) +(\d+(?:\.\d+)?) +([A-Z]{3}) (.*)$");
@@ -58,7 +60,7 @@ namespace Day8.Checks
         private static readonly Regex XmlLineRx = new Regex(@"[Ll]ine (?<l>\d+), position (?<p>\d+)");
         // The game's mod loader.
         private static readonly Regex ModRefRx = new Regex(@"\[MODS\] Mod reference for a mod that is not loaded: '(?<mod>[^']+)'");
-        private static readonly Regex ModEventRx = new Regex(@"Error while executing ModEvent ""(?<ev>[^""]+)"" on mod ""(?<mod>[^""]+)""");
+        private static readonly Regex ModEventRx = new Regex(@"^(?:\[MODS\] )?(?:ModError: )?(?:\[MODS\] )?Error while executing ModEvent ""(?<ev>[^""]+)"" on mod ""(?<mod>[^""]+)""");
         private static readonly Regex FolderRx = new Regex(@"^\[MODS\]\s+Trying to load from folder: '(?<folder>[^']+)'");
         private static readonly Regex AssemblyRx = new Regex(@"^\[MODS\]\s+Loaded assembly (?<asm>\S+) \(in (?<path>.+)\)\s*$");
         private static readonly Regex LoadedModRx = new Regex(@"^\[MODS\]\s+Loaded Mod: (?<name>.+?) \((?<ver>[^)]*)\)\s*$");
@@ -97,6 +99,16 @@ namespace Day8.Checks
             "[EOS", "[HResult]", "[Discord]", "[XBL]", "[Platform]", "[BACKTRACE]", "[Steamworks", "[Party]", "[Twitch]", "[GameSense]", "[EAC]",
             "[Auth]", "[Kraken]", "[PlayerDataStorage]", "[Achievements]", "Command line argument", "[NET] ", "[Web]", "[PROPS]",
         };
+
+        /// <summary>
+        /// What players typed (chat) and what their game sent (a HUD report): never proof of anything, whatever it says.
+        /// </summary>
+        private static readonly string[] PlayerText = { "Chat (from ", "Chat handled by mod ", "[Day8Core] hud report from " };
+
+        internal static bool IsPlayerText(string msg) => msg != null && PlayerText.Any(p => msg.StartsWith(p, StringComparison.Ordinal));
+
+        /// <summary>A line number from the log; a number too big for one (a forged line) counts as no line.</summary>
+        private static int Num(string s) => int.TryParse(s, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
 
         private static readonly string[] CrashMarks = { "Crash!!!", "OUTPUTTING STACK TRACE", "A crash has been intercepted by the crash handler", "Native Crash Reporting", "Got a SIGSEGV", "Got a SIGABRT", "wine: Unhandled page fault", "wine: Unhandled exception" };
         private static readonly string[] MemoryMarks = { "Could not allocate memory", "System out of memory", "OutOfMemoryException", "Out of memory!" };
@@ -311,7 +323,9 @@ namespace Day8.Checks
                 {
                     var e = new Entry { Line = no, Level = m.Groups[3].Value, Msg = m.Groups[4].Value };
                     _any = true;
-                    Context(e);
+                    // Chat and HUD reports: what players wrote, so not judged (and nothing after it either, until the next entry).
+                    if (IsPlayerText(e.Msg)) { e.Used = true; e.Player = true; }
+                    else Context(e);
                     Watch(e);
                     _window.Add(e);
                     _cur = e;
@@ -320,6 +334,7 @@ namespace Day8.Checks
                     while (_window.Count > Ahead) Step();
                     return;
                 }
+                if (_cur != null && _cur.Player) return;
                 Raw(no, l);
                 if (_cur != null && _cur.More.Count < 60 && l.Length > 0) _cur.More.Add(l);
             }
@@ -358,8 +373,11 @@ namespace Day8.Checks
             private void Watch(Entry e)
             {
                 if (e.Msg.Trim() == "OnApplicationQuit") _clean = true;
-                if (_marks.Count < 5 && CrashMarks.Any(c => e.Msg.Contains(c))) _marks.Add((e.Line, e.Msg));
-                if (_memory.Count < 3 && MemoryMarks.Any(c => e.Msg.Contains(c))) _memory.Add((e.Line, e.Msg));
+                // In an entry with a header, crash and memory words count only at error level (and never in what players wrote);
+                // the crash handlers themselves write lines without a header (Raw).
+                var proof = !e.Player && (e.Level == "ERR" || e.Level == "EXC");
+                if (proof && _marks.Count < 5 && CrashMarks.Any(c => e.Msg.Contains(c))) _marks.Add((e.Line, e.Msg));
+                if (proof && _memory.Count < 3 && MemoryMarks.Any(c => e.Msg.Contains(c))) _memory.Add((e.Line, e.Msg));
                 _lastAny.Add(e);
                 if (_lastAny.Count > 20) _lastAny.RemoveAt(0);
                 if (!Noise.Any(n => e.Msg.StartsWith(n, StringComparison.Ordinal)))
@@ -382,7 +400,8 @@ namespace Day8.Checks
             {
                 var e = _window[0];
                 _window.RemoveAt(0);
-                if (!e.Used) Process(e);
+                // One odd line (a forged one, a format the check does not know) is skipped; the rest of the log is still read.
+                if (!e.Used) try { Process(e); } catch { }
             }
 
             /// <summary>One of the next entries (the window) that passes the test: it becomes this finding's reason, not one of its own.</summary>
@@ -426,7 +445,7 @@ namespace Day8.Checks
                                  $". The game skipped this change, so that part of {mod} does nothing.",
                         Lines = { Ev(e) },
                     };
-                    (f.File, f.Line) = ModFile(_catalog, mod, file, int.Parse(m.Groups["line"].Value));
+                    (f.File, f.Line) = ModFile(_catalog, mod, file, Num(m.Groups["line"].Value));
                     if (why?.Fix != null) f.Fixes.Add(why.Fix);
                     _r.Add(f);
                     return;
@@ -443,7 +462,7 @@ namespace Day8.Checks
                         Detail = $"The game could not use a change to {file}" + (mod != null ? $" from {mod}" : $" ({m.Groups["src"].Value})") + $": {ConflictCheck.Sentence(m.Groups["what"].Value)} It skipped that change.",
                         Lines = { Ev(e) },
                     };
-                    if (mod != null) (f.File, f.Line) = ModFile(_catalog, mod, file, int.Parse(m.Groups["line"].Value));
+                    if (mod != null) (f.File, f.Line) = ModFile(_catalog, mod, file, Num(m.Groups["line"].Value));
                     _r.Add(f);
                     return;
                 }
@@ -464,7 +483,7 @@ namespace Day8.Checks
                     };
                     if (exc != null) f.Lines.Add(Ev(exc, Reason(exc)));
                     var xl = XmlLineRx.Match(why);
-                    (f.File, f.Line) = ModFile(_catalog, mod, file, xl.Success ? int.Parse(xl.Groups["l"].Value) : 0);
+                    (f.File, f.Line) = ModFile(_catalog, mod, file, xl.Success ? Num(xl.Groups["l"].Value) : 0);
                     _r.Add(f);
                     return;
                 }
@@ -549,7 +568,7 @@ namespace Day8.Checks
                     {
                         var entry = _catalog?.Resource(res);
                         var rel = where.Groups["file"].Value;
-                        var lineNo = int.Parse(where.Groups["l1"].Success ? where.Groups["l1"].Value : where.Groups["l2"].Value);
+                        var lineNo = Num(where.Groups["l1"].Success ? where.Groups["l1"].Value : where.Groups["l2"].Value);
                         if (entry?.Dir != null) { f.File = Path.Combine(entry.Dir, rel.Replace('/', Path.DirectorySeparatorChar)); f.Line = lineNo; }
                         f.Detail = $"{ConflictCheck.Sentence(text)} (in {rel}, line {lineNo}). " + (_o.ServerJoin ? "This resource belongs to the server: tell its owner." : $"Part of {res} may not work.");
                     }
