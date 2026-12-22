@@ -209,7 +209,7 @@ internal static class Program
         {
             // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
             var (coreDir, ver) = await Day8Profile.EnsureDay8Core(Console.WriteLine, server?.Day8Version, server?.Channel);
-            content = server == null || dryRun ? new SyncResult() : await SyncWithConsole(server, g.GameDir);
+            content = server == null || dryRun ? new SyncResult() : await SyncWithConsole(server, g.GameDir, ContentSync.GameStreams(server.Day8Version, ver));
             var modDirs = new List<string>(content.ModDirs);
             if (allMods && g.GameDir != null)
                 modDirs.AddRange(ModScanner.ScanModsFolder(System.IO.Path.Combine(g.GameDir, "Mods"), "game").Where(m => m.Kind == ModKind.Xml || m.Kind == ModKind.Code).Select(m => m.Dir));
@@ -391,7 +391,7 @@ internal static class Program
         return 0;
     }
 
-    private static async Task<SyncResult> SyncWithConsole(Day8Server s, string gameDir = null)
+    private static async Task<SyncResult> SyncWithConsole(Day8Server s, string gameDir = null, bool gameStreams = false)
     {
         if (string.IsNullOrEmpty(s.ContentUrl)) { Console.WriteLine("This server has no files to download."); return new SyncResult(); }
         Console.WriteLine($"Checking the server's files ({ContentSync.FormatSize(s.ContentSize)})…");
@@ -402,7 +402,7 @@ internal static class Program
             if ((DateTime.UtcNow - last).TotalMilliseconds < 1000 && p.DoneFiles < p.TotalFiles) return;
             last = DateTime.UtcNow;
             Console.WriteLine($"  {p.DoneFiles}/{p.TotalFiles} files, {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.Fraction:P0})");
-        }, gameDir: gameDir);
+        }, gameDir: gameDir, gameStreams: gameStreams);
         if (r.WorldCheck != null) Console.WriteLine("World check: " + r.WorldCheck + ".");
         var secs = (DateTime.UtcNow - started).TotalSeconds;
         Console.WriteLine(r.DownloadedBytes == 0 ? "Server files are up to date." : $"Downloaded {ContentSync.FormatSize(r.DownloadedBytes)} in {secs:0} s ({r.DownloadedBytes / 1048576.0 / Math.Max(1, secs):0.0} MB/s).");

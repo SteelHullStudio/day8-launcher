@@ -1227,8 +1227,8 @@ namespace Day8.Launcher.App
                 // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
                 if (Day8Profile.Supported)
                 {
-                    string coreDir;
-                    try { (coreDir, _) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel); }
+                    string coreDir, coreVersion;
+                    try { (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel); }
                     catch (Exception e)
                     {
                         throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
@@ -1257,7 +1257,7 @@ namespace Day8.Launcher.App
                                     : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
                             var frac = p.Fraction;
                             Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = text; SetStatus(text, busyIndicator: true); });
-                        }, gameDir: _game.GameDir); }
+                        }, gameDir: _game.GameDir, gameStreams: ContentSync.GameStreams(server.Day8Version, coreVersion)); }
                         catch (Exception e)
                         {
                             throw new LaunchFailure("server", "The server's files could not be downloaded", e.Message,
