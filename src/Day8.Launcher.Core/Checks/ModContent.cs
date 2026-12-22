@@ -1,3 +1,5 @@
+// Shared file: day8-launcher (src/Day8.Launcher.Core/Checks) and day8-core (src/Day8Core/Checks) hold the same file.
+// Change both together; the local tests of each repository compare the two copies when the other checkout is at hand.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -8,7 +10,7 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
-namespace Day8.Launcher
+namespace Day8.Checks
 {
     /// <summary>One change a mod makes to a game config file: a patch of a modlet, or what a Lua content script asks for.</summary>
     public sealed class PatchOp
@@ -98,14 +100,32 @@ namespace Day8.Launcher
             return c;
         }
 
+        /// <summary>The config files of game 3.5 (Data/Config): used when the game's own folder is not at hand.</summary>
+        public static readonly string[] GameConfigFiles =
+        {
+            "archetypes.xml", "biomes.xml", "blockplaceholders.xml", "blocks.xml", "buffs.xml", "challenges.xml", "dialogs.xml", "dmscontent.xml",
+            "entityclasses.xml", "entitygroups.xml", "events.xml", "gameevents.xml", "gamestages.xml", "item_modifiers.xml", "items.xml",
+            "loadingscreen.xml", "loot.xml", "materials.xml", "misc.xml", "music.xml", "nav_objects.xml", "npc.xml", "painting.xml",
+            "physicsbodies.xml", "progression.xml", "qualityinfo.xml", "quests.xml", "recipes.xml", "rwgmixer.xml", "sandbox_overrides.xml",
+            "shapes.xml", "signs.xml", "sounds.xml", "spawning.xml", "subtitles.xml", "toolbelt.xml", "traders.xml", "twitch.xml",
+            "twitch_events.xml", "ui_display.xml", "utilityai.xml", "vehicles.xml", "videos.xml", "weathersurvival.xml", "worldglobal.xml",
+            "XUi_Common/styles.xml", "XUi_Common/templates.xml",
+            "XUi_InGame/styles.xml", "XUi_InGame/templates.xml", "XUi_InGame/windows.xml", "XUi_InGame/xui.xml",
+            "XUi_Menu/styles.xml", "XUi_Menu/templates.xml", "XUi_Menu/windows.xml", "XUi_Menu/xui.xml",
+        };
+
+        /// <summary>A path under root, relative, with forward slashes.</summary>
+        public static string Rel(string root, string full) =>
+            Path.GetFullPath(full).Substring(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length + 1).Replace('\\', '/');
+
         /// <summary>The game's config files: from its Data/Config folder, else the list Day8 knows. Maps any spelling to the game's.</summary>
         public static Func<string, string> GameFiles(string gameConfigDir)
         {
-            IEnumerable<string> names = LegacyConverter.PatchFiles.Concat(LegacyConverter.NotPatchable);
+            IEnumerable<string> names = GameConfigFiles;
             try
             {
                 if (!string.IsNullOrEmpty(gameConfigDir) && Directory.Exists(gameConfigDir))
-                    names = Directory.GetFiles(gameConfigDir, "*.xml", SearchOption.AllDirectories).Select(f => ModScanner.Rel(gameConfigDir, f));
+                    names = Directory.GetFiles(gameConfigDir, "*.xml", SearchOption.AllDirectories).Select(f => Rel(gameConfigDir, f));
             }
             catch { }
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -121,7 +141,7 @@ namespace Day8.Launcher
             if (!Directory.Exists(cfg)) return;
             foreach (var f in Directory.GetFiles(cfg, "*.xml", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
             {
-                var rel = ModScanner.Rel(cfg, f);
+                var rel = Rel(cfg, f);
                 var file = gameFile(rel);
                 if (file == null) continue;   // the game never reads it (optional_*.xml, a misspelled name)
                 ReadPatchFile(c, f, file, Shown(c, f), loaded, gameVersion, 0);
@@ -130,7 +150,7 @@ namespace Day8.Launcher
 
         private static string Shown(SourceContent c, string path)
         {
-            try { return c.Entry.Name + "/" + ModScanner.Rel(c.Entry.Dir, path); } catch { return System.IO.Path.GetFileName(path); }
+            try { return c.Entry.Name + "/" + Rel(c.Entry.Dir, path); } catch { return System.IO.Path.GetFileName(path); }
         }
 
         private static void ReadPatchFile(SourceContent c, string path, string file, string shown, Func<string, bool> loaded, int[] gameVersion, int depth)

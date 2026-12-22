@@ -1,4 +1,5 @@
 using System;
+using Day8.Checks;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -84,7 +85,7 @@ namespace Day8.Launcher.App
             var r = CrashCheck.LoadLast();
             if (r == null || (!r.Crashed && r.Findings.All(f => f.Severity == Severity.Info))) return null;
             // The fixes as things are now (a resource switched off since is not offered again).
-            try { CrashCheck.PlanFixes(r, r.What == "singleplayer" ? ContentCatalog.ForSingleplayer(_game ?? new GameInstall(), SoloOrder()) : new ContentCatalog { Singleplayer = false }); }
+            try { CrashCheck.PlanFixes(r, r.What == "singleplayer" ? ContentCatalog.ForSingleplayer(_game ?? new GameInstall(), SoloOrder()) : new ContentCatalog()); }
             catch (Exception e) { LauncherLog.Write("crash check: planning fixes failed: " + e.Message); }
             var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
             var title = new StackPanel { Spacing = 2 };
@@ -329,7 +330,7 @@ namespace Day8.Launcher.App
         {
             try
             {
-                if (Clipboard != null) await Clipboard.SetTextAsync(r.Text());
+                if (Clipboard != null) await Clipboard.SetTextAsync(r.Text("Day8 Launcher " + SelfUpdate.CurrentVersion()));
                 SetStatus("Report copied: paste it where you want to share it. Nothing was sent anywhere.");
             }
             catch (Exception e) { SetStatus("Could not copy the report: " + e.Message, warn: true); }
@@ -403,7 +404,7 @@ namespace Day8.Launcher.App
                     else
                     {
                         // A server: the player's own mods came along unless "Day8 mods only" is on; the server's resources are its owner's.
-                        catalog = new ContentCatalog { Singleplayer = false };
+                        catalog = new ContentCatalog();
                         foreach (var m in ModScanner.ScanModsFolder(g.GameDir != null ? Path.Combine(g.GameDir, "Mods") : null, "game").Where(m => m.Kind == ModKind.Xml))
                             catalog.Entries.Add(new ContentCatalog.Entry { Name = m.Name, Dir = m.Dir, Kind = SourceKind.Mod, On = !_settings.Day8ModsOnly, LegacyXml = true });
                     }
