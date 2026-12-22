@@ -292,8 +292,8 @@ namespace Day8.Launcher.App
                 if (top?.StorageProvider == null) return;
                 var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
                 {
-                    Title = "A mod (.zip)", AllowMultiple = true,
-                    FileTypeFilter = new[] { new FilePickerFileType("Mod archives") { Patterns = new[] { "*.zip" } }, FilePickerFileTypes.All },
+                    Title = "A mod (.zip, .7z, .rar)", AllowMultiple = true,
+                    FileTypeFilter = new[] { new FilePickerFileType("Mod archives") { Patterns = new[] { "*.zip", "*.7z", "*.rar", "*.tar", "*.tar.gz", "*.tgz", "*.tar.xz" } }, FilePickerFileTypes.All },
                 });
                 var paths = files.Select(f => f.TryGetLocalPath()).Where(p => p != null).ToList();
                 if (paths.Count == 0)

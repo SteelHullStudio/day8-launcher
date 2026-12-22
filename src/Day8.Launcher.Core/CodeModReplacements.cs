@@ -62,8 +62,9 @@ namespace Day8.Launcher
             new Replacement
             {
                 Name = "xcp_DupesFix_AsylumMods", Dlls = new[] { "compodensityfix.dll" },
-                Options = { ["rwgDuplicateDistance"] = "0.25" },
-                Instead = "Day8's game option rwgDuplicateDistance 0.25: when world generation retries a POI spot, the same POI still keeps a quarter of its DuplicateRepeatDistance from itself.",
+                // Its own log text says it keeps half the distance for the pack's POIs (names starting xcp) and a quarter for all others.
+                Options = { ["rwgDuplicateDistance"] = "0.25,xcp=0.5" },
+                Instead = "Day8's game option rwgDuplicateDistance '0.25,xcp=0.5': when world generation retries a POI spot, the same POI still keeps half of its DuplicateRepeatDistance from itself for the pack's own POIs (names starting xcp) and a quarter for every other POI.",
             },
         };
 
