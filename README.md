@@ -88,7 +88,7 @@ Singleplayer is a Day8 server on your own PC: the launcher starts the game as a 
 Day8 never runs DLL mods. Before every start the launcher looks at every mod that would come along (a server's mods, your own when "Day8 mods only" is off, and the game's user data `Mods` folder). When any contains code it asks: continue without these mods, or stop. The only code in a Day8 game is Day8Core (a checked download) and the game's own 0_TFP_Harmony.
 
 ## Your mods as Day8 resources
-The Singleplayer page lists the mods in your game's `Mods` folders (and any folder or zip you add). An XML mod can be converted, the original stays untouched:
+The Singleplayer page lists the mods in your game's `Mods` folders (and any folder or archive you add: `.zip`, and `.7z`, `.rar` or `.tar` when the PC has a program for them, such as 7-Zip, unrar, or Windows' own `tar`; nothing is downloaded for it). An XML mod can be converted, the original stays untouched:
 - **Lua (recommended):** a full port to Day8's Lua content API; the content scripts make exactly the same game data. POIs (`Prefabs/`), XUi patches and `<conditional>` blocks are converted too. If the mod uses something Lua cannot do yet (`<csv>` patches, `Worlds/`), nothing is written and the report says what.
 - **Legacy XML:** the mod's own XML and files, unchanged, in a `legacy 'xml'` resource. Works with every XML mod.
 - **Game versions:** a converted mod is for the game it was converted on and every newer one (`game_version '3.5+'`). Its version checks run at every server start, so a game update needs no new conversion.

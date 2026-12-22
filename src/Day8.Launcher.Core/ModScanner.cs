@@ -202,8 +202,8 @@ namespace Day8.Launcher
         }
 
         /// <summary>
-        /// The mods in a folder or zip the player added. A zip is unpacked into the Day8 data folder (imports/), never
-        /// next to it; the zip itself is not changed.
+        /// The mods in a folder or archive the player added. An archive (zip, 7z, rar, tar) is unpacked into the Day8 data
+        /// folder (imports/), never next to it; the archive itself is not changed.
         /// </summary>
         public static List<ScannedMod> ScanAdded(string path, string importsDir = null)
         {
@@ -213,10 +213,13 @@ namespace Day8.Launcher
                 return dirs.Select(d => Classify(d, "added")).ToList();
             }
             if (!File.Exists(path)) throw new FileNotFoundException("not found: " + path);
-            if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                throw new Exception($"{Path.GetFileName(path)}: only folders and .zip files can be read; unpack other archives first");
-            var target = Path.Combine(importsDir ?? Path.Combine(Day8Profile.DataDir(), "imports"), SafeFolder(Path.GetFileNameWithoutExtension(path)));
-            ExtractZip(path, target);
+            var other = OtherArchives.IsOther(path);
+            if (!other && !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                throw new Exception($"{Path.GetFileName(path)}: only folders, .zip, .7z, .rar and .tar files can be read; unpack it first");
+            var target = Path.Combine(importsDir ?? Path.Combine(Day8Profile.DataDir(), "imports"), SafeFolder(other ? OtherArchives.BaseName(path) : Path.GetFileNameWithoutExtension(path)));
+            // .7z, .rar and .tar with a program the PC already has (7-Zip, unrar, tar); a zip by Day8 itself.
+            if (other) OtherArchives.Extract(path, target);
+            else ExtractZip(path, target);
             return FindModFolders(target).Select(d => Classify(d, "added")).ToList();
         }
 
