@@ -325,10 +325,13 @@ namespace Day8.Launcher
             foreach (var p in manifest.Packs)
             {
                 var dir = Path.Combine(packsDir, p.Kind == "resource" ? "resources" : "mods", p.Name);
-                foreach (var f in p.Files.Where(f => !Later(f) || result.JoinShas.Contains(f.Sha256.ToLowerInvariant())))
+                foreach (var f in p.Files)
                 {
                     var at = Path.Combine(dir, f.Path.Replace('/', Path.DirectorySeparatorChar));
+                    // The folders of a file that comes later too: a resource whose game files all stream (only bundles that other
+                    // resources name with @modfolder(name):) is still found by its folders, so the game registers it.
                     Directory.CreateDirectory(Path.GetDirectoryName(at));
+                    if (Later(f) && !result.JoinShas.Contains(f.Sha256.ToLowerInvariant())) continue;
                     var cached = CachePath(f.Sha256.ToLowerInvariant());
                     // Windows: a hard link (no extra rights, same drive as the cache) instead of a copy, so a world or a POI pack is
                     // not copied again at every join; a copy when that fails. Elsewhere a symbolic link.
