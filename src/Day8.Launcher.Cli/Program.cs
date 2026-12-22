@@ -268,7 +268,8 @@ internal static class Program
     /// </summary>
     private static int SelfTestStart(string fakeProton)
     {
-        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "day8-selftest");
+        // A folder of this run's own: two checks at the same time must not share the fake game folder.
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "day8-selftest-" + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         System.IO.Directory.CreateDirectory(dir);
         var exe = System.IO.Path.Combine(dir, "7DaysToDie.exe");
         System.IO.File.WriteAllText(exe, "");
