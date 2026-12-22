@@ -22,6 +22,12 @@ namespace Day8.Launcher
         /// join; the player's game fetches it into the same cache the first time something needs it.
         /// </summary>
         [JsonPropertyName("demand")] public bool Demand { get; set; }
+        /// <summary>
+        /// Game content on demand (a block model the game loads itself; day8-core docs/ASSET_STREAMING.md, phase 2): only a game
+        /// with that Day8Core fetches it later, so it is left out of the join only when the Day8Core about to start is the
+        /// server's own version (<see cref="ContentSync.SyncAsync"/> gameStreams). Otherwise it comes at the join like any file.
+        /// </summary>
+        [JsonPropertyName("demandGame")] public bool DemandGame { get; set; }
     }
 
     public sealed class ContentPackInfo
@@ -152,11 +158,21 @@ namespace Day8.Launcher
         /// server list to report the new list.
         /// </summary>
         /// <param name="gameDir">The game's folder: a world the game ships is checked against its copy there (null: not checked; the game checks it itself).</param>
-        public static async Task<SyncResult> SyncAsync(Day8Server server, Action<SyncProgress> progress = null, CancellationToken ct = default, string gameDir = null)
+        /// <summary>
+        /// Whether the Day8Core about to start fetches game content on demand itself: only when it is the server's own version
+        /// (the launcher falls back to another one when the server's is not in the release channel, or offline).
+        /// </summary>
+        public static bool GameStreams(string serverVersion, string coreVersion) =>
+            !string.IsNullOrEmpty(serverVersion) && !string.IsNullOrEmpty(coreVersion)
+            && string.Equals(Day8Profile.Normalize(serverVersion), Day8Profile.Normalize(coreVersion), StringComparison.OrdinalIgnoreCase);
+
+        /// <param name="gameStreams">The Day8Core about to start is the server's own version, so it fetches game content on demand
+        /// itself ("demandGame"); false: those files come at the join, which works with every Day8Core.</param>
+        public static async Task<SyncResult> SyncAsync(Day8Server server, Action<SyncProgress> progress = null, CancellationToken ct = default, string gameDir = null, bool gameStreams = false)
         {
             for (int round = 1; ; round++)
             {
-                try { return await SyncOnce(server, progress, ct, gameDir).ConfigureAwait(false); }
+                try { return await SyncOnce(server, progress, ct, gameDir, gameStreams).ConfigureAwait(false); }
                 catch (StaleContentException) when (round < 4 && !ct.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(round == 1 ? 3 : 15), ct).ConfigureAwait(false);
@@ -170,9 +186,11 @@ namespace Day8.Launcher
             }
         }
 
-        private static async Task<SyncResult> SyncOnce(Day8Server server, Action<SyncProgress> progress, CancellationToken ct, string gameDir = null)
+        private static async Task<SyncResult> SyncOnce(Day8Server server, Action<SyncProgress> progress, CancellationToken ct, string gameDir = null, bool gameStreams = false)
         {
             var result = new SyncResult();
+            // Files the game fetches later: models of the Day8 natives always, game content only with the server's own Day8Core.
+            bool Later(ContentFileInfo f) => f.Demand || (f.DemandGame && gameStreams);
             if (string.IsNullOrEmpty(server.ContentUrl)) return result;
             var baseUrl = server.ContentUrl.EndsWith("/") ? server.ContentUrl : server.ContentUrl + "/";
 
@@ -221,9 +239,9 @@ namespace Day8.Launcher
 
             // 1. Download what is not in the cache yet (each unique file once). Files on demand wait for the game; a file
             //    one pack needs at the join comes now, even when another pack has it on demand.
-            var unique = manifest.Packs.SelectMany(p => p.Files).Where(f => !f.Demand).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()).ToList();
+            var unique = manifest.Packs.SelectMany(p => p.Files).Where(f => !Later(f)).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()).ToList();
             foreach (var f in unique) result.JoinShas.Add(f.Sha256.ToLowerInvariant());
-            foreach (var f in manifest.Packs.SelectMany(p => p.Files).Where(f => f.Demand).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()))
+            foreach (var f in manifest.Packs.SelectMany(p => p.Files).Where(f => Later(f)).GroupBy(f => f.Sha256.ToLowerInvariant()).Select(g => g.First()))
             {
                 if (result.JoinShas.Contains(f.Sha256.ToLowerInvariant())) continue;
                 result.DemandFiles++;
@@ -268,7 +286,7 @@ namespace Day8.Launcher
             foreach (var p in manifest.Packs)
             {
                 var dir = Path.Combine(packsDir, p.Kind == "resource" ? "resources" : "mods", p.Name);
-                foreach (var f in p.Files.Where(f => !f.Demand || result.JoinShas.Contains(f.Sha256.ToLowerInvariant())))
+                foreach (var f in p.Files.Where(f => !Later(f) || result.JoinShas.Contains(f.Sha256.ToLowerInvariant())))
                 {
                     var at = Path.Combine(dir, f.Path.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(at));
