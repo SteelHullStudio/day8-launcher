@@ -1,3 +1,5 @@
+// Shared file: day8-launcher (src/Day8.Launcher.Core/Checks) and day8-core (src/Day8Core/Checks) hold the same file.
+// Change both together; the local tests of each repository compare the two copies when the other checkout is at hand.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -5,7 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Day8.Launcher
+namespace Day8.Checks
 {
     /// <summary>
     /// The conditions of the game's XML &lt;conditional&gt; blocks (NCalc: and/or/not, comparisons, game_version(), version(),
@@ -98,7 +100,7 @@ namespace Day8.Launcher
             public override Result Eval(Ctx game)
             {
                 if (Name == "mod_loaded" && Args.Count == 1 && Args[0] is Lit l && l.Value is string s && s.Trim().Length > 0)
-                    return new Result { Kind = Kind.Lua, Lua = "ResourceStarted(" + Day8.Launcher.Lua.Str(s.Trim()) + ")" };
+                    return new Result { Kind = Kind.Lua, Lua = "ResourceStarted(" + LuaString(s.Trim()) + ")" };
                 return Result.G;
             }
         }
@@ -223,6 +225,28 @@ namespace Day8.Launcher
             };
 
             private static string Flip(string op) => op switch { ">=" => "<=", "<=" => ">=", ">" => "<", "<" => ">", _ => op };
+        }
+
+        /// <summary>A Lua string literal in single quotes (what the converter writes).</summary>
+        public static string LuaString(string s)
+        {
+            var sb = new StringBuilder("'");
+            foreach (var c in s ?? "")
+            {
+                switch (c)
+                {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\'': sb.Append("\\'"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20 || c == 0x7f) sb.Append('\\').Append(((int)c).ToString("000", CultureInfo.InvariantCulture));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.Append('\'').ToString();
         }
 
         private static string Wrap(string lua) => Regex.IsMatch(lua, @"^(not )?ResourceStarted\('(?:[^'\\]|\\.)*'\)$") ? lua : "(" + lua + ")";

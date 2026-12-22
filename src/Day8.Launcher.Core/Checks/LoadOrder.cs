@@ -1,18 +1,20 @@
+// Shared file: day8-launcher (src/Day8.Launcher.Core/Checks) and day8-core (src/Day8Core/Checks) hold the same file.
+// Change both together; the local tests of each repository compare the two copies when the other checkout is at hand.
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
-namespace Day8.Launcher
+namespace Day8.Checks
 {
     /// <summary>
-    /// The player's load order rules for singleplayer: "A after B" (a fix the crash and conflict check offers). Day8Core loads
-    /// content resources in day8.cfg's ensure order, and the launcher writes that order from the resources folder; the rules
-    /// move a resource after another, the rest keeps its place. Stored in singleplayer/load-order.txt, one rule a line.
+    /// Load order rules: "A after B", one a line in load-order.txt next to day8.cfg (a fix the crash and conflict check
+    /// offers). Day8Core loads content resources in day8.cfg's ensure order with these rules applied: a resource moves after
+    /// the one it must follow, the rest keeps its place. The launcher writes them for singleplayer, the admin panel for a server.
     /// </summary>
-    public static class LoadOrder
+    public static partial class LoadOrder
     {
-        public static string FilePath() => Path.Combine(LocalServer.Dir(), "load-order.txt");
+        public const string FileName = "load-order.txt";
 
         public sealed class Rule
         {
@@ -20,13 +22,12 @@ namespace Day8.Launcher
             public override string ToString() => $"{Later} after {Earlier}";
         }
 
-        public static List<Rule> Read(string file = null)
+        public static List<Rule> Read(string file)
         {
             var list = new List<Rule>();
             try
             {
-                file ??= FilePath();
-                if (!File.Exists(file)) return list;
+                if (string.IsNullOrEmpty(file) || !File.Exists(file)) return list;
                 foreach (var raw in File.ReadAllLines(file))
                 {
                     var l = raw.Trim();
@@ -43,13 +44,12 @@ namespace Day8.Launcher
 
         private static void Write(List<Rule> rules, string file)
         {
-            file ??= FilePath();
-            Directory.CreateDirectory(Path.GetDirectoryName(file));
-            File.WriteAllLines(file, new[] { "# Written by the Day8 Launcher: each line loads a resource after another (singleplayer)." }.Concat(rules.Select(r => r.ToString())));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));
+            File.WriteAllLines(file, new[] { "# Load order: each line loads a resource after another (written by the Day8 Launcher or the admin panel)." }.Concat(rules.Select(r => r.ToString())));
         }
 
         /// <summary>Load <paramref name="later"/> after <paramref name="earlier"/>; the opposite rule, if any, goes.</summary>
-        public static void SetAfter(string later, string earlier, string file = null)
+        public static void SetAfter(string later, string earlier, string file)
         {
             var rules = Read(file);
             rules.RemoveAll(r => Same(r, later, earlier) || Same(r, earlier, later));
@@ -57,7 +57,7 @@ namespace Day8.Launcher
             Write(rules, file);
         }
 
-        public static void Remove(string later, string earlier, string file = null)
+        public static void Remove(string later, string earlier, string file)
         {
             var rules = Read(file);
             if (rules.RemoveAll(r => Same(r, later, earlier)) > 0) Write(rules, file);

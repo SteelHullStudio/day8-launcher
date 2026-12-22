@@ -1,3 +1,5 @@
+// Shared file: day8-launcher (src/Day8.Launcher.Core/Checks) and day8-core (src/Day8Core/Checks) hold the same file.
+// Change both together; the local tests of each repository compare the two copies when the other checkout is at hand.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -8,7 +10,7 @@ using System.Xml;
 using System.Xml.Linq;
 using System.Xml.XPath;
 
-namespace Day8.Launcher
+namespace Day8.Checks
 {
     /// <summary>
     /// What every mod and resource on this PC changes, read once per check: who adds a thing, who mentions a name. Entries
@@ -70,7 +72,7 @@ namespace Day8.Launcher
         /// Checks the resources that are on (in <paramref name="loadOrder"/>, else the catalog's order). Off resources and the
         /// player's own mods only answer "who adds it". <paramref name="gameConfigDir"/> is the game's Data/Config.
         /// </summary>
-        public static CheckReport Run(ContentCatalog catalog, IList<string> loadOrder, string gameConfigDir, int[] gameVersion)
+        public static CheckReport Run(ContentCatalog catalog, IList<string> loadOrder, string gameConfigDir, int[] gameVersion, Action betweenFiles = null)
         {
             var report = new CheckReport { What = "before start", Checked = DateTime.UtcNow };
             catalog ??= new ContentCatalog();
@@ -79,17 +81,21 @@ namespace Day8.Launcher
             var loadedSet = new HashSet<string>(order, StringComparer.OrdinalIgnoreCase);
             var index = new ContentIndex(catalog, ModContent.GameFiles(gameConfigDir), n => loadedSet.Contains(n), gameVersion);
             var sources = order.Select(n => index.Get(catalog.Resource(n) ?? catalog.Find(n))).Where(s => s != null).ToList();
-            report.Sources = sources.Count;
+            report.Sources = sources.Count(s => s.Ops.Count > 0 || s.Problems.Count > 0 || s.Unsure > 0);
             foreach (var s in sources)
             {
                 report.Unsure += s.Unsure;
                 foreach (var p in s.Problems) report.Add(Problem(p, s.Entry));
-                foreach (var r in s.ModfolderRefs.Where(r => !loadedSet.Contains(r) && !r.Equals(ModScanner.Day8CoreName, StringComparison.OrdinalIgnoreCase)))
+                foreach (var r in s.ModfolderRefs.Where(r => !loadedSet.Contains(r) && !r.Equals("Day8Core", StringComparison.OrdinalIgnoreCase)))
                     report.Add(NeedsMod(s, r, catalog));
             }
             var sim = new Simulation(report, index, order, gameConfigDir, gameVersion);
             foreach (var file in sources.SelectMany(s => s.Ops).Select(o => o.File).Where(f => f != null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
                 sim.File(file, sources);
+                // A server lets its game breathe between files (the check runs beside the game there).
+                betweenFiles?.Invoke();
+            }
             sim.References(sources);
             CrashCheck.Collapse(report);
             CrashCheck.PlanFixes(report, catalog);
@@ -136,7 +142,9 @@ namespace Day8.Launcher
         {
             s = (s ?? "").Trim();
             if (s.Length == 0) return s;
-            s = char.ToUpperInvariant(s[0]) + s.Substring(1);
+            // A name or a path at the start stays as it is ("orp-phone/server/main.lua: ..."); words get a capital.
+            var first = s.Split(' ')[0];
+            if (first.IndexOfAny(new[] { '/', '\\', '-', '_', '.', '@', '[' }) < 0) s = char.ToUpperInvariant(s[0]) + s.Substring(1);
             return s.EndsWith(".") ? s : s + ".";
         }
 
@@ -233,7 +241,7 @@ namespace Day8.Launcher
         public static Why Missing(string tag, string name, string source, IList<string> order, ContentIndex index, string removedBy = null)
         {
             var catalog = index?.Catalog;
-            var sp = catalog?.Singleplayer == true;
+            bool sw = catalog?.CanSwitch == true, cv = catalog?.CanConvert == true;
             int Pos(string n) => order == null ? -1 : order.ToList().FindIndex(x => x.Equals(n ?? "", StringComparison.OrdinalIgnoreCase));
             if (removedBy != null)
             {
@@ -241,7 +249,7 @@ namespace Day8.Launcher
                 return new Why
                 {
                     Text = $": {removedBy} removes it first", Other = removedBy,
-                    Fix = r != null && r.On && sp ? new Fix { Kind = FixKind.TurnOff, Target = r.Name, Label = $"Turn {r.Name} off" } : null,
+                    Fix = r != null && r.On && sw ? new Fix { Kind = FixKind.TurnOff, Target = r.Name, Label = $"Turn {r.Name} off" } : null,
                 };
             }
             if (index == null || string.IsNullOrEmpty(name)) return null;
@@ -254,15 +262,15 @@ namespace Day8.Launcher
                 return new Why
                 {
                     Text = $": {later.Name} adds it, but loads after {source}", Other = later.Name,
-                    Fix = sp && mine != null ? new Fix { Kind = FixKind.LoadAfter, Target = source, Other = later.Name, Label = $"Load {source} after {later.Name}" } : null,
+                    Fix = sw && mine != null ? new Fix { Kind = FixKind.LoadAfter, Target = source, Other = later.Name, Label = $"Load {source} after {later.Name}" } : null,
                 };
             }
             var off = adders.FirstOrDefault(c => c.Entry.Kind == SourceKind.Resource && !c.Entry.On);
             if (off != null)
-                return new Why { Text = $": {off.Name} adds it, but {off.Name} is off", Other = off.Name, Fix = sp ? new Fix { Kind = FixKind.TurnOn, Target = off.Name, Label = $"Turn {off.Name} on" } : null };
+                return new Why { Text = $": {off.Name} adds it, but {off.Name} is off", Other = off.Name, Fix = sw ? new Fix { Kind = FixKind.TurnOn, Target = off.Name, Label = $"Turn {off.Name} on" } : null };
             var mod = adders.FirstOrDefault(c => c.Entry.Kind == SourceKind.Mod && !c.Entry.HasResource);
             if (mod != null)
-                return new Why { Text = $": your mod {mod.Name} adds it, but it is not converted yet", Other = mod.Name, Fix = sp ? new Fix { Kind = FixKind.Convert, Target = mod.Name, Label = $"Convert your mod {mod.Name}" } : null };
+                return new Why { Text = $": your mod {mod.Name} adds it, but it is not converted yet", Other = mod.Name, Fix = cv ? new Fix { Kind = FixKind.Convert, Target = mod.Name, Label = $"Convert your mod {mod.Name}" } : null };
             return null;
         }
 
@@ -299,6 +307,8 @@ namespace Day8.Launcher
             private readonly string _gameConfigDir;
             /// <summary>The files after every change: what the reference check reads.</summary>
             private readonly Dictionary<string, XDocument> _final = new Dictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
+            /// <summary>The files the reference check reads after the replay.</summary>
+            private static readonly HashSet<string> Referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "items.xml", "blocks.xml", "entityclasses.xml", "recipes.xml", "materials.xml" };
             // Per file being replayed:
             private Dictionary<XElement, Dictionary<string, List<Change>>> _attrs;
             private Dictionary<XElement, List<Change>> _content;
@@ -321,7 +331,7 @@ namespace Day8.Launcher
                 if (path == null || !System.IO.File.Exists(path)) { _r.Unsure += ops.Count; return; }
                 XDocument doc;
                 try { doc = XDocument.Load(path); }
-                catch (Exception e) { LauncherLog.Write($"conflict check: could not read the game's {file}: {e.Message}"); _r.Unsure += ops.Count; return; }
+                catch (Exception e) { _r.Notes.Add($"the game's {file} could not be read: {e.Message}"); _r.Unsure += ops.Count; return; }
                 _attrs = new Dictionary<XElement, Dictionary<string, List<Change>>>();
                 _content = new Dictionary<XElement, List<Change>>();
                 _removals = new List<Removal>();
@@ -331,9 +341,13 @@ namespace Day8.Launcher
                 SameValues(file);
                 Removals();
                 Duplicates(file);
-                _final[file] = doc;
-                // The attribute changes stay known for References(), which looks at every file at the end.
-                foreach (var kv in _attrs) _allAttrs[kv.Key] = kv.Value;
+                // Only the files References() reads stay in memory (with who changed what in them); the rest is let go.
+                if (Referenced.Contains(file))
+                {
+                    _final[file] = doc;
+                    foreach (var kv in _attrs) _allAttrs[kv.Key] = kv.Value;
+                }
+                _attrs = null; _content = null; _removals = null; _removedDefs = null; _added = null;
             }
 
             private void Apply(XDocument doc, PatchOp op)
@@ -538,7 +552,7 @@ namespace Day8.Launcher
                                 Lines = { At(mine.Op), At(last.Op) },
                             };
                             var a = _index.Catalog.Resource(mine.Source);
-                            if (_index.Catalog.Singleplayer && a != null && _index.Catalog.Resource(last.Source) != null)
+                            if (_index.Catalog.CanSwitch && a != null && _index.Catalog.Resource(last.Source) != null)
                                 f.Fixes.Add(new Fix { Kind = FixKind.LoadAfter, Target = mine.Source, Other = last.Source, Label = $"Use the change of {mine.Source} (load it after {last.Source})" });
                             _r.Add(f);
                         }
@@ -564,7 +578,7 @@ namespace Day8.Launcher
                             Detail = $"Both replace what is inside {thing} in {file}. {last.Source} loads later, so its version is used and the one of {mine.Source} is lost.",
                             Lines = { At(mine.Op), At(last.Op) },
                         };
-                        if (_index.Catalog.Singleplayer && _index.Catalog.Resource(mine.Source) != null && _index.Catalog.Resource(last.Source) != null)
+                        if (_index.Catalog.CanSwitch && _index.Catalog.Resource(mine.Source) != null && _index.Catalog.Resource(last.Source) != null)
                             f.Fixes.Add(new Fix { Kind = FixKind.LoadAfter, Target = mine.Source, Other = last.Source, Label = $"Use the change of {mine.Source} (load it after {last.Source})" });
                         _r.Add(f);
                     }

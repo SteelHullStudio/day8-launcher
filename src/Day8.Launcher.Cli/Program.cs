@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System;
+using Day8.Checks;
 using System.Linq;
 using System.Threading.Tasks;
 using Day8.Launcher;
@@ -606,7 +607,7 @@ internal static class Program
             {
                 // The last game the launcher started (or, without one, the newest log of the last half day).
                 var s = CrashCheck.PendingSession() ?? LastSession() ?? new CrashCheck.Session { What = "the last game", Started = DateTime.UtcNow - TimeSpan.FromHours(12) };
-                r = GameLogs.CheckGame(g, s, s.What == "singleplayer" ? catalog : new ContentCatalog { Singleplayer = false }, ended: !GameStarter.GameProcesses().Any());
+                r = GameLogs.CheckGame(g, s, s.What == "singleplayer" ? catalog : new ContentCatalog(), ended: !GameStarter.GameProcesses().Any());
             }
             if (r == null) Console.WriteLine("No game log found for the last game (none written in the last 12 hours).\n");
             else Print(r, "The last game (" + string.Join(", ", r.Logs.Select(System.IO.Path.GetFileName)) + ")");
