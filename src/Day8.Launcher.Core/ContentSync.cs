@@ -158,13 +158,44 @@ namespace Day8.Launcher
         /// server list to report the new list.
         /// </summary>
         /// <param name="gameDir">The game's folder: a world the game ships is checked against its copy there (null: not checked; the game checks it itself).</param>
+        /// <summary>The first Day8Core that fetches game content on demand itself (block models, far views of POIs).</summary>
+        public const string FirstGameStreamingCore = "0.7.218";
+
         /// <summary>
         /// Whether the Day8Core about to start fetches game content on demand itself: only when it is the server's own version
-        /// (the launcher falls back to another one when the server's is not in the release channel, or offline).
+        /// (the launcher falls back to another one when the server's is not in the release channel, or offline), and one that
+        /// can (0.7.218 or newer): the server list may still name the version a server ran before its update, while its file
+        /// list already marks game content.
         /// </summary>
         public static bool GameStreams(string serverVersion, string coreVersion) =>
             !string.IsNullOrEmpty(serverVersion) && !string.IsNullOrEmpty(coreVersion)
-            && string.Equals(Day8Profile.Normalize(serverVersion), Day8Profile.Normalize(coreVersion), StringComparison.OrdinalIgnoreCase);
+            && string.Equals(Day8Profile.Normalize(serverVersion), Day8Profile.Normalize(coreVersion), StringComparison.OrdinalIgnoreCase)
+            && AtLeast(coreVersion, FirstGameStreamingCore);
+
+        /// <summary>Whether a version ("0.7.218", "0.7.218.1", "v0.7.218") is at least min; one that is no version is not.</summary>
+        internal static bool AtLeast(string version, string min)
+        {
+            int[] Parts(string v)
+            {
+                var parts = (v ?? "").Trim().TrimStart('v', 'V').Split('.');
+                var r = new int[parts.Length];
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    var digits = new string(parts[i].TakeWhile(char.IsDigit).ToArray());
+                    if (digits.Length == 0 || !int.TryParse(digits, out r[i])) return null;
+                }
+                return r;
+            }
+            var a = Parts(version);
+            var b = Parts(min);
+            if (a == null || b == null) return false;
+            for (int i = 0; i < Math.Max(a.Length, b.Length); i++)
+            {
+                int x = i < a.Length ? a[i] : 0, y = i < b.Length ? b[i] : 0;
+                if (x != y) return x > y;
+            }
+            return true;
+        }
 
         /// <param name="gameStreams">The Day8Core about to start is the server's own version, so it fetches game content on demand
         /// itself ("demandGame"); false: those files come at the join, which works with every Day8Core.</param>
@@ -179,7 +210,15 @@ namespace Day8.Launcher
                     try
                     {
                         var fresh = (await ServerList.FetchAsync(ct: ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == server.Id);
-                        if (fresh != null) { server.ContentHash = fresh.ContentHash; server.ContentUrl = fresh.ContentUrl ?? server.ContentUrl; }
+                        if (fresh != null)
+                        {
+                            server.ContentHash = fresh.ContentHash;
+                            server.ContentUrl = fresh.ContentUrl ?? server.ContentUrl;
+                            // The server moved to another Day8Core meanwhile: the one about to start is no longer its own.
+                            if (gameStreams && !string.IsNullOrEmpty(fresh.Day8Version)
+                                && !string.Equals(Day8Profile.Normalize(fresh.Day8Version), Day8Profile.Normalize(server.Day8Version), StringComparison.OrdinalIgnoreCase))
+                                gameStreams = false;
+                        }
                     }
                     catch { }
                 }
