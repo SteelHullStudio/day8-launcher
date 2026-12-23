@@ -81,6 +81,17 @@ namespace Day8.Launcher
         public static string LogDir() => Path.Combine(Dir(), "logs");
         public static string ConfigPath() => Path.Combine(Dir(), "serverconfig.xml");
         public static string Day8CfgPath() => Path.Combine(Dir(), "day8.cfg");
+        /// <summary>The player's own lines for day8.cfg (day8_map, day8_downed, gamepref_…): read after the launcher's and never written over.</summary>
+        public const string OwnCfgName = "my-day8.cfg";
+        public static string OwnCfgPath() => Path.Combine(Dir(), OwnCfgName);
+
+        /// <summary>The first text of <see cref="OwnCfgName"/>, made once when it is not there.</summary>
+        public const string OwnCfgTemplate =
+            "# Your own lines for the singleplayer server: read after day8.cfg (which the launcher writes again at every start),\n" +
+            "# so a setting here wins. The launcher never changes this file. A line starting with # does nothing. Examples:\n" +
+            "#   day8_downed true            lie downed instead of dying\n" +
+            "#   gamepref_GameDifficulty 3   the game's own settings, by the game's names\n" +
+            "#   ensure my-resource          start a resource also when it is switched off in the launcher\n";
         public static string StatePath() => Path.Combine(Dir(), "server.json");
         /// <summary>Resources the player switched off in the launcher (one name per line); everything else is ensured.</summary>
         public static string OffListPath() => Path.Combine(Dir(), "resources-off.txt");
@@ -295,6 +306,7 @@ namespace Day8.Launcher
         {
             var sb = new StringBuilder();
             sb.Append("# Written by the Day8 Launcher before every singleplayer start; changes here are replaced.\n");
+            sb.Append("# Your own settings go in ").Append(OwnCfgName).Append(" next to this file: read after these lines, never replaced.\n");
             sb.Append("# Put resources in the resources folder next to this file; switch them on or off in the launcher.\n");
             sb.Append("sv_hostname \"").Append(ServerName).Append("\"\n");
             sb.Append("sv_listed false\n");
@@ -312,6 +324,11 @@ namespace Day8.Launcher
                 foreach (var kv in game) sb.Append("gamepref_").Append(kv.Key).Append(' ').Append(Quote(kv.Value)).Append('\n');
             }
             foreach (var e in ensure ?? Enumerable.Empty<string>()) sb.Append("ensure ").Append(e).Append('\n');
+            // The player's own lines come last, so they win; only what makes it a server for one player stays as it is.
+            sb.Append("# Your own lines (kept at every start): ").Append(OwnCfgName).Append('\n');
+            sb.Append("exec_if_exists ").Append(OwnCfgName).Append('\n');
+            sb.Append("sv_listed false\n");
+            sb.Append("day8_singleplayer true\n");
             return sb.ToString();
         }
 
@@ -416,6 +433,7 @@ namespace Day8.Launcher
             var settings = GameSettings(template, o, port, telnet);
             File.WriteAllText(ConfigPath(), ServerConfigXml(settings));
             File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure, settings));
+            try { if (!File.Exists(OwnCfgPath())) File.WriteAllText(OwnCfgPath(), OwnCfgTemplate); } catch { }   // a place the player finds
             foreach (var old in Directory.GetFiles(LogDir(), "server-*.log").OrderByDescending(f => f).Skip(9)) { try { File.Delete(old); } catch { } }
             var log = Path.Combine(LogDir(), $"server-{DateTime.Now:yyyyMMdd-HHmmss}.log");
 
