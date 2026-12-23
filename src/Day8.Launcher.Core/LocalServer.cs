@@ -298,6 +298,13 @@ namespace Day8.Launcher
             return value.Length == 0 || value.Any(char.IsWhiteSpace) || value.Contains("#") || value.Contains("//") ? "\"" + value + "\"" : value;
         }
 
+        /// <summary>Settings of the own world that the player's own lines cannot change, by both names they have in day8.cfg (either one counts).</summary>
+        private static readonly (string pref, string setting)[] Held =
+        {
+            ("ServerVisibility", "sv_visibility"), ("ServerPort", "sv_port"), ("ServerPassword", "sv_password"), ("TelnetEnabled", "telnet_enabled"),
+            ("TelnetPort", "telnet_port"), ("TelnetPassword", "telnet_password"), ("GameWorld", "world"), ("GameName", "game_name"),
+        };
+
         /// <summary>
         /// day8.cfg of the local server: Day8's own lines, the game settings (<paramref name="gameSettings"/>, as
         /// gamepref_ lines; those of <see cref="ConfigFileOnly"/> stay in the stub) and the resources to ensure.
@@ -327,6 +334,16 @@ namespace Day8.Launcher
             // The player's own lines come last, so they win; only what makes it a server for one player stays as it is.
             sb.Append("# Your own lines (kept at every start): ").Append(OwnCfgName).Append('\n');
             sb.Append("exec_if_exists ").Append(OwnCfgName).Append('\n');
+            // Day8Core reads this one by itself after everything, unless it was read before: here nothing in it can win from the lines below.
+            sb.Append("exec_if_exists day8.secrets.cfg\n");
+            sb.Append("# What the launcher counts on: the world you chose, reachable from this PC only.\n");
+            foreach (var (pref, setting) in Held)
+            {
+                var value = pref == "ServerVisibility" ? "0" : game.Where(kv => kv.Key.Equals(pref, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).LastOrDefault();
+                if (value == null) continue;
+                sb.Append(setting).Append(' ').Append(Quote(value)).Append('\n');
+                sb.Append("gamepref_").Append(pref).Append(' ').Append(Quote(value)).Append('\n');
+            }
             sb.Append("sv_listed false\n");
             sb.Append("day8_singleplayer true\n");
             return sb.ToString();
@@ -472,7 +489,13 @@ namespace Day8.Launcher
         /// </summary>
         public static bool CanReuse(LocalServerState s, LocalServerOptions o, string day8CoreVersion) =>
             s != null && string.Equals(s.World, o.World, StringComparison.OrdinalIgnoreCase) && string.Equals(s.Game, o.GameName, StringComparison.OrdinalIgnoreCase)
-            && s.Day8Core == day8CoreVersion && (s.Ensure ?? new List<string>()).SequenceEqual(o.Ensure ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            && s.Day8Core == day8CoreVersion && !OwnCfgChangedSince(s.Started) && (s.Ensure ?? new List<string>()).SequenceEqual(o.Ensure ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The player changed their own lines after this moment: only a new start reads them.</summary>
+        private static bool OwnCfgChangedSince(DateTime utc)
+        {
+            try { return File.Exists(OwnCfgPath()) && File.GetLastWriteTimeUtc(OwnCfgPath()) > utc; } catch { return false; }
+        }
 
         /// <summary>The server as a Day8 server entry, for the content sync and the join.</summary>
         public static Day8Server AsServer(LocalServerState s) => new Day8Server
