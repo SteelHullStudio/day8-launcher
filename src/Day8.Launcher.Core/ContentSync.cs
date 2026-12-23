@@ -152,6 +152,8 @@ namespace Day8.Launcher
         /// <summary>The launcher's data folder for downloads (tests point it elsewhere); null = Day8Profile.DataDir().</summary>
         public static string DataRoot;
         private static string Root => DataRoot ?? Day8Profile.DataDir();
+        /// <summary>How long the waits between tries are (tests shorten them); 1 = 1, 2 and 3 seconds.</summary>
+        public static double RetryWaits = 1;
         public static string CacheDir() => Path.Combine(Root, "cache");
         public static string ServerDir(string serverId) => Path.Combine(Root, "servers", Safe(serverId));
         public static string CachePath(string sha) => Path.Combine(CacheDir(), sha.Substring(0, 2), sha);
@@ -221,7 +223,7 @@ namespace Day8.Launcher
                 try { return await SyncOnce(server, progress, ct, gameDir, gameStreams).ConfigureAwait(false); }
                 catch (StaleContentException) when (round < 4 && !ct.IsCancellationRequested)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(round == 1 ? 3 : 15), ct).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds((round == 1 ? 3 : 15) * RetryWaits), ct).ConfigureAwait(false);
                     try
                     {
                         var fresh = (await ServerList.FetchAsync(ct: ct).ConfigureAwait(false)).FirstOrDefault(s => s.Id == server.Id);
@@ -248,7 +250,13 @@ namespace Day8.Launcher
             if (string.IsNullOrEmpty(server.ContentUrl)) return result;
             var baseUrl = server.ContentUrl.EndsWith("/") ? server.ContentUrl : server.ContentUrl + "/";
 
-            var raw = await Http.GetByteArrayAsync(baseUrl + "manifest.json", ct).ConfigureAwait(false);
+            byte[] raw;
+            try { raw = await Http.GetByteArrayAsync(baseUrl + "manifest.json", ct).ConfigureAwait(false); }
+            catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
+            {
+                // it just started and still reads its files (or packs its world): SyncAsync waits and asks again
+                throw new StaleContentException("the server is still getting its files ready; try again in a minute");
+            }
             var hash = Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant();
             if (!string.IsNullOrEmpty(server.ContentHash) && hash != server.ContentHash)
                 throw new StaleContentException("the server's file list does not match what the Day8 server list reports (it just changed); refresh and try again");
@@ -485,13 +493,14 @@ namespace Day8.Launcher
                     if (!good) throw new IOException($"{f.Path}: download damaged (hash mismatch)");
                     try { File.Move(part, target, true); }
                     catch (IOException) when (File.Exists(target) && new FileInfo(target).Length == f.Size) { try { File.Delete(part); } catch { } }
+                    if (!string.IsNullOrEmpty(f.Packed) && HeightMapUnpacker.Knows(f.Packed)) TryDelete(PackedPart(target, f));
                     return;
                 }
                 catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && e is not StaleContentException)
                 {
                     // The part file stays: the next try resumes where this one stopped.
                     onBytes(-counted);
-                    await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(attempt * RetryWaits), ct).ConfigureAwait(false);
                 }
             }
         }
@@ -570,7 +579,15 @@ namespace Day8.Launcher
                 {
                     // The part file stays: the next try resumes where this one stopped.
                     Report(0);
-                    await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(attempt * RetryWaits), ct).ConfigureAwait(false);
+                }
+                catch (Exception e) when (!ct.IsCancellationRequested && e is not StaleContentException)
+                {
+                    // A copy cut off on the server's disk, a proxy that refuses it: the file itself may well come. The part
+                    // file stays for a next join (a lost connection), and goes when the file itself is in.
+                    LauncherLog.Write($"download: the packed copy of {f.Path} did not come ({e.Message}); downloading the file itself");
+                    Report(0);
+                    return false;
                 }
             }
 
@@ -590,15 +607,30 @@ namespace Day8.Launcher
                 }
             }
             catch (InvalidDataException) { good = false; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // another program is in the way (a virus scanner reads the new file): the plain download tries again and
+                // goes on from what is there, checked as always
+                LauncherLog.Write($"download: unpacking {f.Path} was interrupted ({e.Message}); downloading the file itself");
+                Report(0);
+                return false;
+            }
             TryDelete(packedPart);
             if (!good)
             {
                 LauncherLog.Write($"download: the packed copy of {f.Path} did not unpack to the server's file; downloading the file itself");
+                TryDelete(part);   // half of a wrong file is nothing to resume from
                 Report(0);
                 return false;
             }
             try { File.Move(part, target, true); }
             catch (IOException) when (File.Exists(target) && new FileInfo(target).Length == f.Size) { TryDelete(part); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // still being read by a virus scanner: the plain download finds it complete, checks it and moves it, with its own tries
+                Report(0);
+                return false;
+            }
             return true;
         }
 

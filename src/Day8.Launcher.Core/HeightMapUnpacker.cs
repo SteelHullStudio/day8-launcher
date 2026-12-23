@@ -18,6 +18,8 @@ namespace Day8.Launcher
         public const string Format = "dtm16";
         public const int HeaderSize = 17;
         public const int MaxSide = 16384;
+        /// <summary>Rows per band: Day8Core packs 128. More would only cost memory, twice the width for every row.</summary>
+        public const int MaxBand = 128;
 
         /// <summary>Whether this launcher can unpack a file the server sends in this format.</summary>
         public static bool Knows(string format) => format == Format;
@@ -31,7 +33,7 @@ namespace Day8.Launcher
             if (header[4] != 1) throw new InvalidDataException($"packed height map version {header[4]} is not known here");
             int width = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(5)), height = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(9)),
                 band = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(13));
-            if (width < 1 || height < 1 || width > MaxSide || height > MaxSide || band < 1 || band > 4096) throw new InvalidDataException("packed height map of a wrong size");
+            if (width < 1 || height < 1 || width > MaxSide || height > MaxSide || band < 1 || band > MaxBand) throw new InvalidDataException("packed height map of a wrong size");
             var above = new ushort[width];
             var row = new ushort[width];
             var hi = new byte[band * width];
