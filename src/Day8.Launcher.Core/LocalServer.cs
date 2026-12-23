@@ -437,7 +437,7 @@ namespace Day8.Launcher
                 env["STEAM_COMPAT_DATA_PATH"] = shadow.CompatDataPath;
                 env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = shadow.SteamRoot;
             }
-            var r = GameStarter.StartProcess(shadow, file, args, env, Path.Combine(LogDir(), "server-start.log"), "day8-local-server", "day8-launcher singleplayer server", ownEnvironment: true);
+            var r = GameStarter.StartProcess(shadow, file, args, env, Path.Combine(LogDir(), "server-start.log"), "day8-local-server", "day8-launcher singleplayer server", ownEnvironment: true, background: true);
             var state = new LocalServerState
             {
                 Pid = r.Pid, Port = port, ContentPort = content, TelnetPort = telnet, World = o.World, Game = o.GameName,
