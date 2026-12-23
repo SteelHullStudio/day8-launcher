@@ -50,6 +50,8 @@ namespace Day8.Launcher.App
         private readonly TextBox _direct = new TextBox { Watermark = "IP:port, e.g. 203.0.113.10:26900", Width = 260 };
         private readonly TextBlock _status = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 520, Foreground = Muted };
         private readonly ProgressBar _progress = new ProgressBar { IsIndeterminate = true, Width = 140, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
+        // Day8 NUI coming in the background (from the moment the launcher opens), shown until a join shows it in its own line.
+        private readonly TextBlock _nuiLine = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontSize = 12, IsVisible = false };
         private readonly Button _startAnyway = new Button { Content = "Start anyway", IsVisible = false };
         private readonly ContentControl _main = new ContentControl();
         private Control _browserView, _settingsView, _homeView;
@@ -247,7 +249,8 @@ namespace Day8.Launcher.App
             leftSide.Children.Add(alone);
 
             var rightSide = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
-            rightSide.Children.Add(_progress); rightSide.Children.Add(_status); rightSide.Children.Add(_startAnyway);
+            _nuiLine.Foreground = Muted;
+            rightSide.Children.Add(_nuiLine); rightSide.Children.Add(_progress); rightSide.Children.Add(_status); rightSide.Children.Add(_startAnyway);
 
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
             g.Children.Add(leftSide);
@@ -1245,7 +1248,7 @@ namespace Day8.Launcher.App
                 if (Day8Profile.Supported)
                 {
                     string coreDir, coreVersion;
-                    try { (coreDir, coreVersion) = await times.Step("Day8Core", () => Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel)); }
+                    try { (coreDir, coreVersion) = await times.Step("Day8Core", () => Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t + NuiStillComing(), busyIndicator: true)), server?.Day8Version, server?.Channel)); }
                     catch (Exception e)
                     {
                         throw new LaunchFailure("day8", "Day8Core could not be downloaded", e.Message,
@@ -1266,15 +1269,17 @@ namespace Day8.Launcher.App
                         SetStatus("Checking the server's files…", busyIndicator: true);
                         var lastUi = DateTime.MinValue;
                         SyncResult sync;
+                        _left.Remove(FilesPart);
+                        if (_left.LeftOf(NuiPart) == 0) _left.Remove(NuiPart);   // an engine that came before this join is not part of it
                         try { sync = await times.Step("server files", () => ContentSync.SyncAsync(server, p =>
                         {
+                            // Only what this join downloads counts (files already in the cache are there).
+                            if (p.DownloadBytes > 0) _left.Set(FilesPart, p.DoneBytes - (p.TotalBytes - p.DownloadBytes), p.DownloadBytes, Now);
                             if ((DateTime.UtcNow - lastUi).TotalMilliseconds < 200 && p.DoneFiles < p.TotalFiles) return;
                             lastUi = DateTime.UtcNow;
-                            var text = p.DownloadBytes == 0 ? "Checking the server's files…"
-                                : p.World != null
-                                    ? $"Downloading the world {p.World} and the server's files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)"
-                                    : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
-                            var frac = p.Fraction;
+                            var text = p.DownloadBytes == 0 ? "Checking the server's files…" + NuiStillComing()
+                                : (p.World != null ? $"The world {p.World} comes with the server's files. " : "") + (_left.Text() ?? "Checking the server's files…");
+                            var frac = _left.Total > 0 ? 1 - (double)_left.Left / _left.Total : p.Fraction;
                             Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = text; SetStatus(text, busyIndicator: true); });
                         }, gameDir: _game.GameDir, gameStreams: ContentSync.GameStreams(server.Day8Version, coreVersion))); }
                         catch (Exception e)
@@ -1370,24 +1375,72 @@ namespace Day8.Launcher.App
                 if (info == null) return NuiPackage.NewestInstalled();
                 var have = NuiPackage.Installed(info);
                 if (have != null) return have;
-                LauncherLog.Write($"NUI: downloading {info.Version}");
-                try { return await NuiPackage.EnsureAsync(info, p => _nuiProgress?.Invoke(p)); }
-                catch (Exception e) { LauncherLog.Write("NUI: download failed (" + e.Message + ")"); return NuiPackage.NewestInstalled(); }
+                LauncherLog.Write($"NUI: downloading {info.Version} ({(info.Brotli ? "Brotli package" : "zip")}, {ContentSync.FormatSize(NuiPackage.Remaining(info))})");
+                try
+                {
+                    var exe = await NuiPackage.EnsureAsync(info, p => { NuiSeen(p); _nuiProgress?.Invoke(p); });
+                    _left.Complete(NuiPart, Now);   // stays in the join's sum until the next join, so its bar never goes back
+                    return exe;
+                }
+                catch (Exception e) { _left.Remove(NuiPart); LauncherLog.Write("NUI: download failed (" + e.Message + ")"); return NuiPackage.NewestInstalled(); }
+                finally { Dispatcher.UIThread.Post(() => { _nuiLineWanted = false; _nuiLine.IsVisible = false; }); }
             });
         }
 
         private Action<NuiPackage.Progress> _nuiProgress;
 
+        // What is still to come before the game can start (the server's files, Day8 NUI), for one honest line in a join.
+        private readonly DownloadsLeft _left = new DownloadsLeft();
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private double Now => _clock.Elapsed.TotalSeconds;
+        private const string NuiPart = "Day8 NUI", FilesPart = "the server's files";
+        private bool _nuiLineWanted;
+
+        /// <summary>Every step of the engine's download, joining or not: counted for the join's line, and shown in the bottom bar while no join runs.</summary>
+        private void NuiSeen(NuiPackage.Progress p)
+        {
+            if (p.Phase == "download") _left.Set(NuiPart, p.Done, p.Total, Now);
+            else _left.Complete(NuiPart, Now);
+            var eta = p.Phase == "download" ? DownloadsLeft.Eta(_left.LeftOf(NuiPart), _left.Rate) : null;
+            var text = p.Phase switch
+            {
+                "check" => "Day8 NUI is downloaded; checking it…",
+                "unpack" => p.Total > 0 ? $"Unpacking Day8 NUI: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)}" : "Unpacking Day8 NUI…",
+                _ => $"Day8 NUI, needed once for every server: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)}" + (eta != null ? ", " + eta : ""),
+            };
+            Dispatcher.UIThread.Post(() => { _nuiLineWanted = true; _nuiLine.Text = text; _nuiLine.IsVisible = !_busy; });
+        }
+
+        /// <summary>" Day8 NUI: 140 MB still to come." while the engine downloads, else nothing.</summary>
+        private string NuiStillComing()
+        {
+            var left = _left.LeftOf(NuiPart);
+            return left > 0 ? $" Day8 NUI: {ContentSync.FormatSize(left)} still to come." : "";
+        }
+
         /// <summary>Before a join: the engine must be there. A download in progress shows its progress here.</summary>
         private async Task<string> EnsureNui()
         {
             var task = UpdateNui();
+            // No engine at all yet: it comes once, for every server (else this is an update of the one here).
+            var first = NuiPackage.NewestInstalled() == null;
             _nuiProgress = p =>
             {
-                var frac = p.Fraction; var t = $"Updating Day8 NUI: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)}";
+                string t; double frac;
+                switch (p.Phase)
+                {
+                    case "check": t = "Day8 NUI is downloaded; checking it…"; frac = 1; break;
+                    case "unpack":
+                        t = p.Total > 0 ? $"Unpacking Day8 NUI: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)}" : "Unpacking Day8 NUI…";
+                        frac = p.Fraction; break;
+                    default:
+                        t = (_left.Text() ?? $"{(first ? "Downloading" : "Updating")} Day8 NUI: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)}")
+                            + (first ? " (Day8 NUI draws the server's screens; it comes once, for every server)" : "");
+                        frac = _left.Total > 0 ? 1 - (double)_left.Left / _left.Total : p.Fraction; break;
+                }
                 Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = t; SetStatus(t, busyIndicator: true); });
             };
-            if (!task.IsCompleted) SetStatus("Updating Day8 NUI…", busyIndicator: true);
+            if (!task.IsCompleted) SetStatus(first ? "Downloading Day8 NUI (it draws the server's screens; it comes once, for every server)…" : "Updating Day8 NUI…", busyIndicator: true);
             var exe = await task;
             _nuiProgress = null;
             if (exe == null) SetStatus("Day8 NUI could not be downloaded. Check your internet connection and press Play again.", warn: true);
@@ -1398,6 +1451,7 @@ namespace Day8.Launcher.App
         {
             _busy = busy;
             foreach (var b in _playButtons) b.IsEnabled = !busy;
+            _nuiLine.IsVisible = !busy && _nuiLineWanted;   // in a join the engine is part of the join's own line
         }
 
         private void SetStatus(string text, bool busyIndicator = false, bool warn = false)

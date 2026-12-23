@@ -167,6 +167,14 @@ namespace Day8.Launcher
         /// can (0.7.218 or newer): the server list may still name the version a server ran before its update, while its file
         /// list already marks game content.
         /// </summary>
+        /// <summary>
+        /// Files downloaded at the same time. Most of a server's files are small (Outpost Roleplay: 624 of its 669 join files
+        /// are under 64 kB) and each costs a round trip plus the server's own time, about 66 ms from Germany even over a
+        /// kept connection; with 4 at a time its 47 MB took 12.5 s on a line that does 30 MB/s. The game server answers
+        /// every request on its thread pool, not on the game's main thread.
+        /// </summary>
+        public const int ParallelDownloads = 8;
+
         public static bool GameStreams(string serverVersion, string coreVersion) =>
             !string.IsNullOrEmpty(serverVersion) && !string.IsNullOrEmpty(coreVersion)
             && string.Equals(Day8Profile.Normalize(serverVersion), Day8Profile.Normalize(coreVersion), StringComparison.OrdinalIgnoreCase)
@@ -304,7 +312,7 @@ namespace Day8.Launcher
             if (result.World != null && worldPack.Files.Any(f => missingShas.Contains(f.Sha256.ToLowerInvariant()))) prog.World = result.World;
             progress?.Invoke(prog);
             var gate = new object();
-            var workers = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+            var workers = Enumerable.Range(0, ParallelDownloads).Select(_ => Task.Run(async () =>
             {
                 while (missing.TryDequeue(out var f))
                 {
