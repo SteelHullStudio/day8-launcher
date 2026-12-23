@@ -12,23 +12,33 @@ namespace Day8.Launcher
     public sealed class DownloadsLeft
     {
         private readonly List<string> _order = new List<string>();
-        private readonly Dictionary<string, (long done, long total)> _parts = new Dictionary<string, (long, long)>();
+        private readonly Dictionary<string, (long done, long total, long high)> _parts = new Dictionary<string, (long, long, long)>();
         private readonly LinkedList<(double t, long moved)> _samples = new LinkedList<(double, long)>();
         private readonly object _gate = new object();
-        private long _moved;   // bytes that came since the parts were added (what was already there does not count as speed)
+        private long _moved;   // bytes that came since the parts were added, each once (what was already there is no speed)
 
         /// <summary>Seconds of history for the speed.</summary>
         public double Window = 6;
 
-        /// <summary>A part's state: bytes done (already there counts as done) of its total.</summary>
+        /// <summary>
+        /// A part's state: bytes done (already there counts as done) of its total. A count can go back: a file that broke
+        /// off is counted back until its next try resumes it, and of downloads at the same time an older count can come in
+        /// after a newer one. Only bytes beyond the furthest count so far are taken for speed, so none counts twice.
+        /// </summary>
         public void Set(string part, long done, long total, double now)
         {
             lock (_gate)
             {
                 done = Math.Max(0, done); total = Math.Max(0, total);
-                if (_parts.TryGetValue(part, out var was)) _moved += Math.Max(0, Math.Min(done, total) - Math.Min(was.done, was.total));
+                var reached = Math.Min(done, total);
+                if (_parts.TryGetValue(part, out var was))
+                {
+                    var high = was.total == total ? was.high : reached;   // another total: another download, counted from here
+                    _moved += Math.Max(0, reached - high);
+                    reached = Math.Max(reached, high);
+                }
                 else _order.Add(part);
-                _parts[part] = (done, total);
+                _parts[part] = (done, total, reached);
                 _samples.AddLast((now, _moved));
                 while (_samples.Count > 2 && _samples.First.Value.t < now - Window) _samples.RemoveFirst();
             }
