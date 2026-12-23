@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Day8.Launcher
+{
+    /// <summary>
+    /// What is still to come before the game can start, in one line for the player: the parts still coming (the server's
+    /// files, Day8 NUI, …), how much is left of all of them together and, once the speed is known, about how long that
+    /// takes at the speed of the last seconds. Times are seconds from any fixed start (the window's clock, or a test's).
+    /// </summary>
+    public sealed class DownloadsLeft
+    {
+        private readonly List<string> _order = new List<string>();
+        private readonly Dictionary<string, (long done, long total)> _parts = new Dictionary<string, (long, long)>();
+        private readonly LinkedList<(double t, long moved)> _samples = new LinkedList<(double, long)>();
+        private readonly object _gate = new object();
+        private long _moved;   // bytes that came since the parts were added (what was already there does not count as speed)
+
+        /// <summary>Seconds of history for the speed.</summary>
+        public double Window = 6;
+
+        /// <summary>A part's state: bytes done (already there counts as done) of its total.</summary>
+        public void Set(string part, long done, long total, double now)
+        {
+            lock (_gate)
+            {
+                done = Math.Max(0, done); total = Math.Max(0, total);
+                if (_parts.TryGetValue(part, out var was)) _moved += Math.Max(0, Math.Min(done, total) - Math.Min(was.done, was.total));
+                else _order.Add(part);
+                _parts[part] = (done, total);
+                _samples.AddLast((now, _moved));
+                while (_samples.Count > 2 && _samples.First.Value.t < now - Window) _samples.RemoveFirst();
+            }
+        }
+
+        /// <summary>A part that has fully come (its total stays in the sum).</summary>
+        public void Complete(string part, double now)
+        {
+            if (!Has(part)) return;
+            var total = TotalOf(part);
+            Set(part, total, total, now);
+        }
+
+        public long TotalOf(string part) { lock (_gate) return _parts.TryGetValue(part, out var p) ? p.total : 0; }
+
+        /// <summary>A part that no longer comes (a new join starts over).</summary>
+        public void Remove(string part)
+        {
+            lock (_gate) { _parts.Remove(part); _order.Remove(part); }
+        }
+
+        public bool Has(string part) { lock (_gate) return _parts.ContainsKey(part); }
+
+        /// <summary>Bytes still to come, all parts together.</summary>
+        public long Left { get { lock (_gate) return _parts.Values.Sum(p => Math.Max(0, p.total - p.done)); } }
+
+        public long Total { get { lock (_gate) return _parts.Values.Sum(p => p.total); } }
+
+        public long LeftOf(string part) { lock (_gate) return _parts.TryGetValue(part, out var p) ? Math.Max(0, p.total - p.done) : 0; }
+
+        /// <summary>Bytes per second over the last seconds; 0 while that is not known yet (less than 1.5 s of history).</summary>
+        public double Rate
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    if (_samples.Count < 2) return 0;
+                    var a = _samples.First.Value; var b = _samples.Last.Value;
+                    return b.t - a.t < 1.5 ? 0 : (b.moved - a.moved) / (b.t - a.t);
+                }
+            }
+        }
+
+        /// <summary>
+        /// "Downloading for this server: 152 MB left of 210 MB (Day8 NUI 140 MB, the server's files 12 MB), about 25 s".
+        /// With one part left only that part is named, with its own size; without a known speed there is no time. Null when
+        /// nothing is left.
+        /// </summary>
+        public string Text()
+        {
+            List<(string name, long left)> coming; long left, total; double rate;
+            lock (_gate)
+            {
+                coming = _order.Select(n => (n, Math.Max(0, _parts[n].total - _parts[n].done))).Where(p => p.Item2 > 0).ToList();
+                left = coming.Sum(p => p.left);
+                total = coming.Count == 1 ? _parts[coming[0].Item1].total : _parts.Values.Sum(p => p.total);
+            }
+            if (coming.Count == 0) return null;
+            rate = Rate;
+            var head = coming.Count == 1
+                ? $"Downloading {coming[0].name}: {ContentSync.FormatSize(left)} left of {ContentSync.FormatSize(total)}"
+                : $"Downloading for this server: {ContentSync.FormatSize(left)} left of {ContentSync.FormatSize(total)} ({string.Join(", ", coming.Select(p => p.name + " " + ContentSync.FormatSize(p.left)))})";
+            var eta = Eta(left, rate);
+            return eta == null ? head : head + ", " + eta;
+        }
+
+        /// <summary>"about 25 s", "about 3 min" (rounded up: never sooner than the line does it); null when the speed is not known.</summary>
+        public static string Eta(long left, double rate)
+        {
+            if (rate <= 0 || left <= 0) return null;
+            var s = left / rate;
+            if (s < 10) return "a few seconds";
+            if (s < 60) return $"about {Math.Ceiling(s / 5) * 5:0} s";
+            if (s < 3600) return $"about {Math.Ceiling(s / 60):0} min";
+            return "more than an hour";
+        }
+    }
+}

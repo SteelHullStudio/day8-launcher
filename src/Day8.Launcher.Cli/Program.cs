@@ -15,13 +15,32 @@ internal static class Program
         var here = NuiPackage.NewestInstalled();
         Console.WriteLine("Installed: " + (here ?? "none"));
         if (info == null) { Console.WriteLine("No Day8 NUI on this channel."); return 0; }
-        Console.WriteLine($"On the update server: Day8 NUI {info.Version} (CEF {info.Cef}), {ContentSync.FormatSize(info.Size)} download, {ContentSync.FormatSize(info.Unpacked)} on disk; " +
+        Console.WriteLine($"On the update server: Day8 NUI {info.Version} (CEF {info.Cef}), {ContentSync.FormatSize(info.Size)} download{(info.Brotli ? $" (the Brotli package; the zip is {ContentSync.FormatSize(info.ZipSize)})" : "")}, {ContentSync.FormatSize(info.Unpacked)} on disk; " +
                           (NuiPackage.Installed(info) != null ? "installed." : $"{ContentSync.FormatSize(NuiPackage.Remaining(info))} still to download."));
         if (!download || NuiPackage.Installed(info) != null) return 0;
-        var last = -1;
-        var exe = await NuiPackage.EnsureAsync(info, p => { var pct = (int)(p.Fraction * 100); if (pct / 10 != last / 10) { last = pct; Console.WriteLine($"  {pct}%"); } });
+        var exe = await NuiPackage.EnsureAsync(info, NuiConsole());
         Console.WriteLine("Ready: " + exe);
         return 0;
+    }
+
+    /// <summary>Progress lines for Day8 NUI: every 5% of the download, the check, then every 5% of the unpacking.</summary>
+    private static Action<NuiPackage.Progress> NuiConsole()
+    {
+        string phase = null; var last = -1;
+        return p =>
+        {
+            if (p.Phase != phase)
+            {
+                phase = p.Phase; last = -1;
+                if (p.Phase == "check") Console.WriteLine("  Day8 NUI is downloaded; checking it…");
+            }
+            var pct = (int)(p.Fraction * 100);
+            if (p.Phase == "check" || pct / 5 == last / 5) return;
+            last = pct;
+            Console.WriteLine(p.Phase == "unpack"
+                ? $"  unpacking Day8 NUI: {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)} ({pct}%)"
+                : $"  Day8 NUI {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)} ({pct}%)");
+        };
     }
 
     /// <summary>The server has HTML pages: make sure Day8 NUI is here (size first, progress, resumes). Null = join without pages.</summary>
@@ -44,12 +63,7 @@ internal static class Program
                           (left < info.Size ? $" left of {ContentSync.FormatSize(info.Size)}" : "") + $", {ContentSync.FormatSize(info.Unpacked)} on disk, once for all servers). Ctrl+C stops; it resumes next time.");
         try
         {
-            var last = -1;
-            var exe = await NuiPackage.EnsureAsync(info, p =>
-            {
-                var pct = (int)(p.Fraction * 100);
-                if (pct / 5 != last / 5) { last = pct; Console.WriteLine($"  Day8 NUI {ContentSync.FormatSize(p.Done)} of {ContentSync.FormatSize(p.Total)} ({pct}%)"); }
-            });
+            var exe = await NuiPackage.EnsureAsync(info, NuiConsole());
             Console.WriteLine($"Day8 NUI {info.Version} ready (licences: {NuiPackage.LicensesDir(info.Version)}).");
             return exe;
         }

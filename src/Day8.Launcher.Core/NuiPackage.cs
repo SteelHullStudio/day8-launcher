@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Formats.Tar;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -18,8 +19,11 @@ namespace Day8.Launcher
     /// "Day8 NUI": the HTML engine (Chromium through CEF) that draws server pages in the game. It is a separate
     /// download, fetched only when a server has a resource with a ui_page, kept once for all servers in
     /// &lt;data&gt;/nui/&lt;version&gt;/ and handed to the game with -day8nui.
-    /// Trust: versions.json and the zip come from the Day8 update server over HTTPS; the zip's SHA-256 is checked
-    /// before anything is unpacked. An interrupted download resumes. The previous version stays for rollback.
+    /// Trust: versions.json and the package come from the Day8 update server over HTTPS; the package's SHA-256 is
+    /// checked before anything is unpacked. An interrupted download resumes. The previous version stays for rollback.
+    /// Two packages of the same files: the zip, which every launcher knows, and (from Day8 NUI 0.1.9) a smaller one, a
+    /// tar stream packed with Brotli, which .NET unpacks by itself. A launcher takes the Brotli one when versions.json
+    /// lists it; older launchers do not know that field and keep taking the zip.
     /// </summary>
     public static class NuiPackage
     {
@@ -29,17 +33,30 @@ namespace Day8.Launcher
 
         public sealed class Info
         {
+            /// <summary>File, Sha256 and Size are those of the package this launcher downloads: the Brotli one when the version has it, else the zip.</summary>
             public string Version, File, Sha256, Cef;
             public long Size, Unpacked;
+            /// <summary>True when File is the Brotli package (a tar stream through Brotli), false for the zip.</summary>
+            public bool Brotli;
+            /// <summary>
+            /// What an installed engine of this version keeps in its .sha256 file: the zip's SHA-256, whichever package was
+            /// unpacked (both hold the same files), so that an older launcher, which only knows the zip, finds it installed too.
+            /// </summary>
+            public string Mark;
+            /// <summary>The zip's size, for comparison in messages (the same as Size when the zip is what comes).</summary>
+            public long ZipSize;
         }
 
         public sealed class Progress
         {
+            /// <summary>"download", then "check" (the SHA-256), then "unpack". Done and Total count the bytes of the current phase.</summary>
+            public string Phase = "download";
             public long Done, Total;
             public double Fraction => Total == 0 ? 0 : Math.Min(1, (double)Done / Total);
         }
 
-        public static string Root() => Path.Combine(Day8Profile.DataDir(), "nui");
+        /// <summary>&lt;data&gt;/nui (tests point the data folder elsewhere with ContentSync.DataRoot, as for the server files).</summary>
+        public static string Root() => Path.Combine(ContentSync.DataRoot ?? Day8Profile.DataDir(), "nui");
         public static string Dir(string version) => Path.Combine(Root(), version);
         public static string Exe(string version) => Path.Combine(Dir(version), "Day8Nui.exe");
         public static string LicensesDir(string version) => Path.Combine(Dir(version), "licenses");
@@ -67,13 +84,19 @@ namespace Day8.Launcher
         {
             channel = SelfUpdate.NormalizeChannel(channel ?? LauncherSettings.Load()?.UpdateChannel);
             var json = await Http.GetStringAsync(ReleaseUrl + "versions.json", ct).ConfigureAwait(false);
+            return Parse(json, channel);
+        }
+
+        /// <summary>The entry of the channel's version in versions.json; the Brotli package when it is listed and well-formed.</summary>
+        public static Info Parse(string json, string channel)
+        {
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("channels", out var chs) || !chs.TryGetProperty(channel, out var v) || v.ValueKind != JsonValueKind.String) return null;
             var version = v.GetString();
             foreach (var e in doc.RootElement.GetProperty("versions").EnumerateArray())
             {
                 if (e.GetProperty("version").GetString() != version) continue;
-                return new Info
+                var info = new Info
                 {
                     Version = version,
                     File = e.GetProperty("file").GetString(),
@@ -82,9 +105,25 @@ namespace Day8.Launcher
                     Unpacked = e.TryGetProperty("unpacked", out var u) ? u.GetInt64() : 0,
                     Cef = e.TryGetProperty("cef", out var c) ? c.GetString() : "",
                 };
+                info.Mark = info.Sha256;
+                info.ZipSize = info.Size;
+                if (e.TryGetProperty("brotli", out var b) && b.ValueKind == JsonValueKind.Object
+                    && b.TryGetProperty("file", out var bf) && bf.ValueKind == JsonValueKind.String && PlainName.IsMatch(bf.GetString() ?? "") && bf.GetString().EndsWith(".tar.br", StringComparison.Ordinal)
+                    && b.TryGetProperty("sha256", out var bs) && bs.ValueKind == JsonValueKind.String && Sha.IsMatch(bs.GetString() ?? "")
+                    && b.TryGetProperty("size", out var bz) && bz.ValueKind == JsonValueKind.Number && bz.TryGetInt64(out var size) && size > 0)
+                {
+                    info.File = bf.GetString();
+                    info.Sha256 = bs.GetString().ToLowerInvariant();
+                    info.Size = size;
+                    info.Brotli = true;
+                }
+                return info;
             }
             return null;
         }
+
+        private static readonly Regex PlainName = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]*$");
+        private static readonly Regex Sha = new Regex(@"^[0-9a-fA-F]{64}$");
 
         /// <summary>
         /// The engine's size for messages: the real one from versions.json when it is known (download, and on disk), else
@@ -100,7 +139,7 @@ namespace Day8.Launcher
         {
             var dir = Dir(info.Version);
             var mark = Path.Combine(dir, ".sha256");
-            return System.IO.File.Exists(mark) && System.IO.File.ReadAllText(mark).Trim() == info.Sha256 && System.IO.File.Exists(Exe(info.Version)) ? Exe(info.Version) : null;
+            return System.IO.File.Exists(mark) && System.IO.File.ReadAllText(mark).Trim() == (info.Mark ?? info.Sha256) && System.IO.File.Exists(Exe(info.Version)) ? Exe(info.Version) : null;
         }
 
         /// <summary>The newest fully installed engine (offline, or the update server is down).</summary>
@@ -136,9 +175,10 @@ namespace Day8.Launcher
             var part = PartFile(info);
             await Download(info, part, progress, ct).ConfigureAwait(false);
 
+            progress?.Invoke(new Progress { Phase = "check", Total = info.Size });
             string got;
             using (var f = System.IO.File.OpenRead(part)) got = Convert.ToHexString(await SHA256.HashDataAsync(f, ct).ConfigureAwait(false)).ToLowerInvariant();
-            if (got != info.Sha256)
+            if (got != info.Sha256.ToLowerInvariant())
             {
                 System.IO.File.Delete(part);   // a damaged file must not be resumed
                 throw new Exception($"the Day8 NUI download is damaged (sha256 {got}, expected {info.Sha256}); try again");
@@ -148,26 +188,69 @@ namespace Day8.Launcher
             var fresh = target + ".new";
             if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
             Directory.CreateDirectory(fresh);
-            using (var zip = ZipFile.OpenRead(part))
+            var unpacked = new Progress { Phase = "unpack", Total = info.Unpacked };
+            var last = DateTime.MinValue;
+            await Task.Run(() => Unpack(part, info.Brotli, fresh, n =>
             {
-                var root = Path.GetFullPath(fresh) + Path.DirectorySeparatorChar;
-                foreach (var e in zip.Entries)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var dest = Path.GetFullPath(Path.Combine(fresh, e.FullName));
-                    if (!dest.StartsWith(root)) throw new Exception("bad path in the Day8 NUI package");
-                    if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(dest); continue; }
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    e.ExtractToFile(dest, true);
-                }
-            }
+                unpacked.Done += n;
+                if ((DateTime.UtcNow - last).TotalMilliseconds > 150) { last = DateTime.UtcNow; progress?.Invoke(unpacked); }
+            }, ct), ct).ConfigureAwait(false);
+            progress?.Invoke(unpacked);
             if (!System.IO.File.Exists(Path.Combine(fresh, "Day8Nui.exe"))) throw new Exception("the Day8 NUI package has no Day8Nui.exe");
-            System.IO.File.WriteAllText(Path.Combine(fresh, ".sha256"), info.Sha256);
+            System.IO.File.WriteAllText(Path.Combine(fresh, ".sha256"), info.Mark ?? info.Sha256);
             if (Directory.Exists(target)) Directory.Delete(target, true);
             Directory.Move(fresh, target);
             System.IO.File.Delete(part);
             Cleanup(info.Version);
             return Exe(info.Version);
+        }
+
+        /// <summary>
+        /// Unpacks a package into dir: the zip, or the Brotli package (a tar stream). Only files and folders, and only
+        /// inside dir: a path that leads out of it, a link or anything else stops the unpacking. onBytes gets the bytes written.
+        /// </summary>
+        public static void Unpack(string package, bool brotli, string dir, Action<long> onBytes = null, CancellationToken ct = default)
+        {
+            var root = Path.GetFullPath(dir) + Path.DirectorySeparatorChar;
+            string Dest(string name)
+            {
+                var dest = Path.GetFullPath(Path.Combine(dir, name));
+                if (!dest.StartsWith(root, StringComparison.Ordinal)) throw new Exception("bad path in the Day8 NUI package: " + name);
+                return dest;
+            }
+            if (!brotli)
+            {
+                using var zip = ZipFile.OpenRead(package);
+                foreach (var e in zip.Entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var dest = Dest(e.FullName);
+                    if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(dest); continue; }
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    e.ExtractToFile(dest, true);
+                    onBytes?.Invoke(e.Length);
+                }
+                return;
+            }
+            using var fs = System.IO.File.OpenRead(package);
+            using var br = new BrotliStream(fs, CompressionMode.Decompress);
+            using var tar = new TarReader(br);
+            var buf = new byte[1 << 20];
+            TarEntry t;
+            while ((t = tar.GetNextEntry()) != null)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (t.EntryType == TarEntryType.GlobalExtendedAttributes) continue;   // metadata for the whole stream, no file
+                var dest = Dest(t.Name);
+                if (t.EntryType == TarEntryType.Directory) { Directory.CreateDirectory(dest); continue; }
+                if (t.EntryType != TarEntryType.RegularFile && t.EntryType != TarEntryType.V7RegularFile)
+                    throw new Exception($"the Day8 NUI package holds something that is not a file: {t.Name} ({t.EntryType})");
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                using var o = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+                if (t.DataStream == null) continue;
+                int n;
+                while ((n = t.DataStream.Read(buf, 0, buf.Length)) > 0) { o.Write(buf, 0, n); onBytes?.Invoke(n); }
+            }
         }
 
         private static async Task Download(Info info, string part, Action<Progress> progress, CancellationToken ct)
