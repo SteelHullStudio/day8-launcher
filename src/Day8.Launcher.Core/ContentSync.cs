@@ -28,6 +28,13 @@ namespace Day8.Launcher
         /// server's own version (<see cref="ContentSync.SyncAsync"/> gameStreams). Otherwise it comes at the join like any file.
         /// </summary>
         [JsonPropertyName("demandGame")] public bool DemandGame { get; set; }
+        /// <summary>
+        /// A smaller copy the server also has of this file, in this format (a world's height map: "dtm16"),
+        /// at packed/&lt;sha256&gt;, with its size. A launcher that knows the format downloads that and unpacks it; the result
+        /// is checked against <see cref="Sha256"/> like any download. Otherwise the file itself comes.
+        /// </summary>
+        [JsonPropertyName("packed")] public string Packed { get; set; }
+        [JsonPropertyName("packedSize")] public long PackedSize { get; set; }
     }
 
     public sealed class ContentPackInfo
@@ -409,6 +416,17 @@ namespace Day8.Launcher
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             // One part file per file, kept when a download breaks off: the next try (or the next join) resumes it.
             var part = target + ".part";
+            // A packed copy (a world's height map) when this launcher knows its format and it leaves fewer bytes to come
+            // than resuming the file itself; when the server has none after all, or it does not unpack to this very file,
+            // the file itself comes.
+            if (HeightMapUnpacker.Knows(f.Packed) && f.PackedSize > 0 && f.PackedSize < f.Size)
+            {
+                if (f.PackedSize - LengthOf(PackedPart(target, f)) < f.Size - LengthOf(part))
+                {
+                    if (await DownloadPacked(baseUrl, f, onBytes, ct).ConfigureAwait(false)) return;
+                }
+                else TryDelete(PackedPart(target, f));   // the file's own part file is further along
+            }
             for (int attempt = 1; ; attempt++)
             {
                 long counted = 0;
@@ -476,6 +494,112 @@ namespace Day8.Launcher
                     await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
                 }
             }
+        }
+
+        private static string PackedPart(string target, ContentFileInfo f) => target + "." + f.Packed + ".part";
+        private static long LengthOf(string path) { try { return File.Exists(path) ? new FileInfo(path).Length : 0; } catch { return 0; } }
+        private static void TryDelete(string path) { try { File.Delete(path); } catch { } }
+
+        /// <summary>
+        /// The packed copy of a file (<see cref="ContentFileInfo.Packed"/>): downloaded into its own part file (resumed like
+        /// any download), unpacked into the file's part file and kept only when that has the file's SHA-256. Progress counts in
+        /// the file's own bytes, as with any download. False: the server has no packed copy after all, or it did not unpack to
+        /// this file; the caller downloads the file itself then.
+        /// </summary>
+        private static async Task<bool> DownloadPacked(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct)
+        {
+            var sha = f.Sha256.ToLowerInvariant();
+            var target = CachePath(sha);
+            var packedPart = PackedPart(target, f);
+            long reported = 0;
+            void Report(long have)
+            {
+                var now = have >= f.PackedSize ? f.Size : have * f.Size / f.PackedSize;
+                onBytes(now - reported);
+                reported = now;
+            }
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    using var dst = OpenPart(packedPart) ?? throw new IOException($"{f.Path}: another program is downloading this file");
+                    if (dst.Length > f.PackedSize) dst.SetLength(0);
+                    long have = dst.Length;
+                    Report(have);
+                    if (have < f.PackedSize)
+                    {
+                        using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "packed/" + sha);
+                        if (have > 0) req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(have, null);
+                        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                        var code = (int)resp.StatusCode;
+                        if (code == 404)
+                        {
+                            // no packed copy on the server (any more): the file itself comes
+                            dst.SetLength(0);
+                            Report(0);
+                            dst.Dispose();
+                            TryDelete(packedPart);
+                            return false;
+                        }
+                        if (code == 409 || code == 410) throw new StaleContentException($"{f.Path} is no longer on the server (its files changed); try again");
+                        if (code == 416) { dst.SetLength(0); throw new IOException($"{f.Path}: the server refused to resume; starting over"); }
+                        resp.EnsureSuccessStatusCode();
+                        if (have > 0 && !(code == 206 && resp.Content.Headers.ContentRange?.From == have))
+                        {
+                            if (code != 200) throw new IOException($"{f.Path}: the server answered {code} to a resume");
+                            have = 0;
+                            dst.SetLength(0);
+                            Report(0);
+                        }
+                        dst.Position = have;
+                        using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                        var buf = new byte[256 * 1024];
+                        int n;
+                        while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                        {
+                            if (have + n > f.PackedSize) throw new IOException($"{f.Path}: the server sent more than its file list says");
+                            await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
+                            have += n;
+                            Report(have);
+                        }
+                    }
+                    if (dst.Length < f.PackedSize) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.PackedSize} bytes");
+                    break;
+                }
+                catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && e is not StaleContentException)
+                {
+                    // The part file stays: the next try resumes where this one stopped.
+                    Report(0);
+                    await Task.Delay(1000 * attempt, ct).ConfigureAwait(false);
+                }
+            }
+
+            // Unpack into the file's own part file; only the exact file is kept.
+            var part = target + ".part";
+            bool good;
+            try
+            {
+                using (var packed = new FileStream(packedPart, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var dst = OpenPart(part) ?? throw new IOException($"{f.Path}: another program is downloading this file"))
+                {
+                    dst.SetLength(0);
+                    await Task.Run(() => HeightMapUnpacker.Unpack(packed, dst, ct), ct).ConfigureAwait(false);
+                    dst.Position = 0;
+                    good = dst.Length == f.Size && Convert.ToHexString(await SHA256.HashDataAsync(dst, ct).ConfigureAwait(false)).ToLowerInvariant() == sha;
+                    if (!good) dst.SetLength(0);
+                }
+            }
+            catch (InvalidDataException) { good = false; }
+            TryDelete(packedPart);
+            if (!good)
+            {
+                LauncherLog.Write($"download: the packed copy of {f.Path} did not unpack to the server's file; downloading the file itself");
+                Report(0);
+                return false;
+            }
+            try { File.Move(part, target, true); }
+            catch (IOException) when (File.Exists(target) && new FileInfo(target).Length == f.Size) { TryDelete(part); }
+            return true;
         }
 
         /// <summary>The pack a server's world comes in (Day8Core's ContentManifest.WorldPackName).</summary>

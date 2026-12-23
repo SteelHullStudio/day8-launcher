@@ -99,8 +99,9 @@ namespace Day8.Launcher
             foreach (var f in new DirectoryInfo(cacheDir).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint }))
             {
                 var name = f.Name;
-                // <sha256>.part, and <sha256>.part<process id> from older launchers
-                if (name.Length >= 69 && IsSha(name.Substring(0, 64)) && string.CompareOrdinal(name, 64, ".part", 0, 5) == 0 && name.Skip(69).All(char.IsDigit))
+                // <sha256>.part, <sha256>.<format>.part (a packed copy coming), and <sha256>.part<process id> from older launchers
+                if (name.Length >= 69 && IsSha(name.Substring(0, 64)) && name[64] == '.'
+                    && ((string.CompareOrdinal(name, 64, ".part", 0, 5) == 0 && name.Skip(69).All(char.IsDigit)) || name.EndsWith(".part", StringComparison.Ordinal)))
                 {
                     if (f.LastWriteTimeUtc < nowUtc.AddDays(-7)) { try { var len = f.Length; f.Delete(); freed += len; removed++; } catch { } }
                     else total += f.Length;
