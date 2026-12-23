@@ -473,7 +473,7 @@ namespace Day8.Launcher.App
                 try { (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), null, SelfUpdate.NormalizeChannel(_settings.UpdateChannel)); }
                 catch (Exception e)
                 {
-                    throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
+                    throw new LaunchFailure("day8", "Day8Core could not be downloaded", e.Message,
                         "Check your internet connection and press Retry.", "Day8Core is downloaded once; after that singleplayer also starts without internet.");
                 }
                 o.Ensure = SoloOrder();
@@ -492,7 +492,7 @@ namespace Day8.Launcher.App
                     if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
                     throw new LaunchFailure("server", "The singleplayer server did not start", $"{why}\nLog: {state.Log}\n{tail}",
                         "Press Retry: a first start can take long while the game prepares the world.",
-                        "Open the log folder and look at the newest server log for the reason.");
+                        "Still not? Press Open log folder: the newest server log says why. Send it to Day8 support if the reason is not clear.");
                 }
 
                 // From here on exactly as joining any Day8 server: its files, Day8 NUI, the game.
@@ -500,14 +500,19 @@ namespace Day8.Launcher.App
                 SetStatus("Getting the world's files…", busyIndicator: true);
                 SyncResult sync;
                 try { sync = await ContentSync.SyncAsync(server); }
-                catch (Exception e) { throw new LaunchFailure("server", "The singleplayer server's files could not be read", e.Message, "Press Retry."); }
+                catch (Exception e)
+                {
+                    throw new LaunchFailure("server", "The singleplayer server's files could not be read", e.Message,
+                        "Press Retry: the server may still have been starting.",
+                        "If it keeps failing, a resource in your singleplayer resources folder may be broken: the details say which file. On the Singleplayer page press \"Open the resources folder\", move that resource out of it, press Reload, then Retry.");
+                }
                 var extra = server.UiArgs();
                 extra.AddRange(sync.GameArgs());
                 extra.AddRange(LocalServer.ProfileArguments());
                 var nui = await EnsureNui();
                 if (nui == null)
-                    throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "The HTML engine that draws Day8 screens is missing and could not be downloaded.",
-                        "Check your internet connection and press Retry.");
+                    throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "Day8 NUI draws Day8's own screens in the game (menus, HUD, maps). It is not on this PC yet and could not be downloaded.",
+                        "Check your internet connection and press Retry.", $"It is downloaded once ({NuiPackage.SizeText(_nuiInfo)}); after that singleplayer also starts without internet.");
                 extra.Add(NuiPackage.GameArg(nui));
                 var loadscreen = sync.Loadscreen ?? GameStarter.FindLoadscreen(sync.ResourceDirs);
                 // Its logs are checked once it has ended (the crash and conflict check).
@@ -518,7 +523,9 @@ namespace Day8.Launcher.App
                 {
                     _ = LocalServer.StopAsync(state, TimeSpan.FromSeconds(60));
                     ShowError(new LaunchFailure("you", "7 Days to Die did not start", $"{r.Problem}\nLog: {r.LogPath}",
-                        "Check that Steam is running and that you are logged in.", "Press Retry."), retry);
+                        "Check that Steam is running and that you are logged in.",
+                        "Start 7 Days to Die once from Steam, close it, and press Retry.",
+                        "Still not? Press Open log folder and send game-start.log to Day8 support."), retry);
                     return;
                 }
                 SetStatus("Your singleplayer world is starting. You can close the launcher: the server stops by itself after you quit.");
