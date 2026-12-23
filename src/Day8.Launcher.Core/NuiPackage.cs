@@ -86,6 +86,15 @@ namespace Day8.Launcher
             return null;
         }
 
+        /// <summary>
+        /// The engine's size for messages: the real one from versions.json when it is known (download, and on disk), else
+        /// the size the engines have had so far.
+        /// </summary>
+        public static string SizeText(Info info) =>
+            info != null && info.Size > 0
+                ? ContentSync.FormatSize(info.Size) + (info.Unpacked > 0 ? $", {ContentSync.FormatSize(info.Unpacked)} on disk" : "")
+                : "about 210 MB, about 490 MB on disk";
+
         /// <summary>The engine of this version when it is fully installed (its hash file matches), else null.</summary>
         public static string Installed(Info info)
         {
