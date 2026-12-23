@@ -69,7 +69,14 @@ namespace Day8.Launcher
 
         public long LeftOf(string part) { lock (_gate) return _parts.TryGetValue(part, out var p) ? Math.Max(0, p.total - p.done) : 0; }
 
-        /// <summary>Bytes per second over the last seconds; 0 while that is not known yet (less than 1.5 s of history).</summary>
+        /// <summary>Of the last seconds, how many show a change of speed on their own.</summary>
+        public double RecentWindow = 2;
+        /// <summary>
+        /// Bytes per second over the last seconds; 0 while that is not known yet (less than 1.5 s of history). When the last
+        /// two seconds (and the last one) differ from that by more than 30% the speed has changed (a download held back for the players on a
+        /// server speeds up, a line gets busy) and those count, so the time left follows the new speed at once; small ups and
+        /// downs keep the calm average of the whole window.
+        /// </summary>
         public double Rate
         {
             get
@@ -78,7 +85,19 @@ namespace Day8.Launcher
                 {
                     if (_samples.Count < 2) return 0;
                     var a = _samples.First.Value; var b = _samples.Last.Value;
-                    return b.t - a.t < 1.5 ? 0 : (b.moved - a.moved) / (b.t - a.t);
+                    if (b.t - a.t < 1.5) return 0;
+                    var whole = (b.moved - a.moved) / (b.t - a.t);
+                    double Since(double back)
+                    {
+                        for (var n = _samples.Last; n != null; n = n.Previous)
+                            if (n.Value.t <= b.t - back) return n.Value.t > a.t ? (b.moved - n.Value.moved) / (b.t - n.Value.t) : double.NaN;
+                        return double.NaN;
+                    }
+                    // A change only when the last second says the same: one late count is no new speed.
+                    var two = Since(RecentWindow); var one = Since(RecentWindow / 2);
+                    if (!double.IsNaN(two) && !double.IsNaN(one) && Math.Abs(two - whole) > 0.3 * whole
+                        && Math.Sign(one - whole) == Math.Sign(two - whole) && Math.Abs(one - whole) > 0.15 * whole) return two;
+                    return whole;
                 }
             }
         }

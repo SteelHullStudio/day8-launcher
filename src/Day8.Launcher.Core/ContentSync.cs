@@ -327,18 +327,27 @@ namespace Day8.Launcher
             if (result.World != null && worldPack.Files.Any(f => missingShas.Contains(f.Sha256.ToLowerInvariant()))) prog.World = result.World;
             progress?.Invoke(prog);
             var gate = new object();
-            var workers = Enumerable.Range(0, ParallelDownloads).Select(_ => Task.Run(async () =>
+            // While others play on this server its upload is shared with them: the downloads stay below its speed (JoinPacing).
+            // Nobody else on it: nothing is timed or held back.
+            var pace = missing.IsEmpty ? null : new JoinPacing(server, baseUrl);
+            try
             {
-                while (missing.TryDequeue(out var f))
+                var workers = Enumerable.Range(0, ParallelDownloads).Select(_ => Task.Run(async () =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    lock (gate) prog.Current = f.Path;
-                    await Download(baseUrl, f, n => { lock (gate) { prog.DoneBytes += n; } progress?.Invoke(prog); }, ct).ConfigureAwait(false);
-                    lock (gate) prog.DoneFiles++;
-                    progress?.Invoke(prog);
-                }
-            }, ct)).ToArray();
-            await Task.WhenAll(workers).ConfigureAwait(false);
+                    while (missing.TryDequeue(out var f))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        lock (gate) prog.Current = f.Path;
+                        await Download(baseUrl, f, n => { lock (gate) { prog.DoneBytes += n; } progress?.Invoke(prog); }, ct, pace).ConfigureAwait(false);
+                        lock (gate) prog.DoneFiles++;
+                        progress?.Invoke(prog);
+                    }
+                }, ct)).ToArray();
+                await Task.WhenAll(workers).ConfigureAwait(false);
+            }
+            finally { pace?.Dispose(); }
+            if (pace != null && pace.Probes > 0)
+                LauncherLog.Write($"download: held below the server's upload while others played ({pace.Probes} probes, line {pace.Pacer.BaseMs:0} ms, last limit {FormatSize(pace.Pacer.Rate)}/s)");
 
             // 2. Build this server's pack folders from links to the cache.
             var serverDir = ServerDir(server.Id ?? server.Address);
@@ -417,7 +426,7 @@ namespace Day8.Launcher
             catch (IOException) { return null; }
         }
 
-        private static async Task Download(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct)
+        private static async Task Download(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct, JoinPacing pace = null)
         {
             var sha = f.Sha256.ToLowerInvariant();
             var target = CachePath(sha);
@@ -431,7 +440,7 @@ namespace Day8.Launcher
             {
                 if (f.PackedSize - LengthOf(PackedPart(target, f)) < f.Size - LengthOf(part))
                 {
-                    if (await DownloadPacked(baseUrl, f, onBytes, ct).ConfigureAwait(false)) return;
+                    if (await DownloadPacked(baseUrl, f, onBytes, ct, pace).ConfigureAwait(false)) return;
                 }
                 else TryDelete(PackedPart(target, f));   // the file's own part file is further along
             }
@@ -477,13 +486,14 @@ namespace Day8.Launcher
                             }
                             dst.Position = have;
                             using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                            while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                            while ((n = await src.ReadAsync(buf, 0, pace?.ReadSize(buf.Length) ?? buf.Length, ct).ConfigureAwait(false)) > 0)
                             {
                                 if (have + n > f.Size) throw new IOException($"{f.Path}: the server sent more than its file list says");
                                 await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
                                 hasher.AppendData(buf, 0, n);
                                 have += n;
                                 counted += n; onBytes(n);
+                                if (pace != null) await pace.Pass(n, ct).ConfigureAwait(false);
                             }
                         }
                         if (dst.Length < f.Size) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.Size} bytes");
@@ -515,7 +525,7 @@ namespace Day8.Launcher
         /// the file's own bytes, as with any download. False: the server has no packed copy after all, or it did not unpack to
         /// this file; the caller downloads the file itself then.
         /// </summary>
-        private static async Task<bool> DownloadPacked(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct)
+        private static async Task<bool> DownloadPacked(string baseUrl, ContentFileInfo f, Action<long> onBytes, CancellationToken ct, JoinPacing pace = null)
         {
             var sha = f.Sha256.ToLowerInvariant();
             var target = CachePath(sha);
@@ -564,12 +574,13 @@ namespace Day8.Launcher
                         using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                         var buf = new byte[256 * 1024];
                         int n;
-                        while ((n = await src.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                        while ((n = await src.ReadAsync(buf, 0, pace?.ReadSize(buf.Length) ?? buf.Length, ct).ConfigureAwait(false)) > 0)
                         {
                             if (have + n > f.PackedSize) throw new IOException($"{f.Path}: the server sent more than its file list says");
                             await dst.WriteAsync(buf, 0, n, ct).ConfigureAwait(false);
                             have += n;
                             Report(have);
+                            if (pace != null) await pace.Pass(n, ct).ConfigureAwait(false);
                         }
                     }
                     if (dst.Length < f.PackedSize) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.PackedSize} bytes");
