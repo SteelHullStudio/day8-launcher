@@ -1157,6 +1157,7 @@ namespace Day8.Launcher.App
         private async Task Launch(string address, bool force, Day8Server server = null)
         {
             if (_busy) return;
+            var times = new JoinTimes();   // every step's time in launcher.log, to see what a join waits for
             string ip = null; int port = 0;
             if (!string.IsNullOrEmpty(address))
             {
@@ -1165,7 +1166,7 @@ namespace Day8.Launcher.App
                 { SetStatus("Use IP:port, for example 203.0.113.10:26900", warn: true); return; }
                 ip = parts[0];
             }
-            _game = await Task.Run(() => _settings.Detect());
+            _game = await times.Step("detect", () => Task.Run(() => _settings.Detect()));
             Func<Task> retry = () => Launch(address, false, server);
             if (!_game.Ready)
             {
@@ -1206,12 +1207,14 @@ namespace Day8.Launcher.App
             {
                 try
                 {
-                    var fresh = (await ServerList.FetchAsync(_settings.MasterUrl)).FirstOrDefault(x => x.Id == server.Id);
+                    var fresh = (await times.Step("server entry", () => ServerList.FetchAsync(_settings.MasterUrl))).FirstOrDefault(x => x.Id == server.Id);
                     if (fresh != null) server = fresh;
                 }
                 catch (Exception e) { LauncherLog.Write("join: could not refresh the server entry (" + e.Message + "); using the listed one"); }
                 LauncherLog.Write($"join {server.Id} {server.Name}: Day8Core {server.Day8Version ?? "?"} ({server.Channel ?? "?"}), files {server.ContentHash ?? "-"}");
             }
+            Task<string> brandBg = null, brandLogo = null;
+            Task trim = Task.CompletedTask;
             try
             {
                 var start = _game;
@@ -1221,15 +1224,22 @@ namespace Day8.Launcher.App
                 // gets it in a file it reads once and deletes, and connects with it at once (Day8Core 0.7.209+).
                 if (server != null && server.Password && ip != null)
                 {
-                    var pw = await JoinPassword(server);
+                    var pw = await times.Step("password", () => JoinPassword(server));
                     if (pw == null) { SetStatus("Stopped: nothing was started."); return; }
                     extraArgs.Add("-day8passwordfile=" + GameStarter.GamePath(ServerPassword.WriteForGame(ContentSync.ServerDir(server.Id ?? server.Address), pw)));
+                }
+                // The server's branding comes alongside the steps below (after the password, like every download): it needs none of them.
+                if (server?.Branding != null && (server.Branding.Background != null || server.Branding.Logo != null || server.Branding.AccentColor != null))
+                {
+                    var b = server.Branding;
+                    brandBg = times.Step("branding background", () => ImageCache.FileAsync(b.Background));
+                    brandLogo = times.Step("branding logo", () => ImageCache.FileAsync(b.Logo));
                 }
                 // Always through the Day8 profile: its Mods folder holds only what Day8 allows (never DLL mods).
                 if (Day8Profile.Supported)
                 {
                     string coreDir, coreVersion;
-                    try { (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel); }
+                    try { (coreDir, coreVersion) = await times.Step("Day8Core", () => Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel)); }
                     catch (Exception e)
                     {
                         throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
@@ -1248,7 +1258,7 @@ namespace Day8.Launcher.App
                         SetStatus("Checking the server's files…", busyIndicator: true);
                         var lastUi = DateTime.MinValue;
                         SyncResult sync;
-                        try { sync = await ContentSync.SyncAsync(server, p =>
+                        try { sync = await times.Step("server files", () => ContentSync.SyncAsync(server, p =>
                         {
                             if ((DateTime.UtcNow - lastUi).TotalMilliseconds < 200 && p.DoneFiles < p.TotalFiles) return;
                             lastUi = DateTime.UtcNow;
@@ -1258,7 +1268,7 @@ namespace Day8.Launcher.App
                                     : $"Downloading server files: {ContentSync.FormatSize(p.DoneBytes)} of {ContentSync.FormatSize(p.TotalBytes)} ({p.DoneFiles}/{p.TotalFiles} files)";
                             var frac = p.Fraction;
                             Dispatcher.UIThread.Post(() => { _filesBar.Value = frac; _filesText.Text = text; SetStatus(text, busyIndicator: true); });
-                        }, gameDir: _game.GameDir, gameStreams: ContentSync.GameStreams(server.Day8Version, coreVersion)); }
+                        }, gameDir: _game.GameDir, gameStreams: ContentSync.GameStreams(server.Day8Version, coreVersion))); }
                         catch (Exception e)
                         {
                             throw new LaunchFailure("server", "The server's files could not be downloaded", e.Message,
@@ -1276,14 +1286,16 @@ namespace Day8.Launcher.App
                                           (sync.WorldCheck != null && sync.WorldSame ? $" {sync.WorldCheck}." : "") +
                                           (sync.DownloadedBytes > 0 ? $" ({ContentSync.FormatSize(sync.DownloadedBytes)} downloaded now)." : ".") +
                                           (sync.DemandFiles > sync.DemandCached ? $" {ContentSync.FormatSize(sync.DemandBytes)} of models come in the game when they are needed." : "");
-                        // The cache stays under its limit (the least recently used files go; this server's join files stay).
+                        // The cache stays under its limit (the least recently used files go; this server's join files stay). It runs
+                        // alongside the steps up to the game's start, which only use this server's join files; the game starts after it.
                         var limitGb = _settings.CacheLimitGB;
-                        if (limitGb > 0) await Task.Run(() => Housekeeping.TrimCache(limitGb * (1L << 30), sync.JoinShas));
+                        var joinShas = sync.JoinShas;
+                        if (limitGb > 0) trim = times.Step("cache trim", () => Task.Run(() => { Housekeeping.TrimCache(limitGb * (1L << 30), joinShas); }));
                         // Day8 NUI is part of Day8: every server gets it, no question asked.
-                        var nui = await EnsureNui();
+                        var nui = await times.Step("NUI", () => EnsureNui());
                         if (nui == null)
                             throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "The HTML engine that draws this server's screens is missing and could not be downloaded.",
-                                "Check your internet connection and press Retry.", "It is downloaded once (about 230 MB); later updates are only needed when a new engine comes out.");
+                                "Check your internet connection and press Retry.", $"It is downloaded once ({NuiPackage.SizeText(_nuiInfo)}); later updates are only needed when a new engine comes out.");
                         extraArgs.Add(NuiPackage.GameArg(nui));
                     }
                     // Day8 never runs DLL mods: what would come along is asked about first (the mods linked into the Day8
@@ -1296,17 +1308,20 @@ namespace Day8.Launcher.App
                         // Mods in the user data folder can only be left out by starting with the Day8 profile's own one.
                         if (codeMods.Any(c => c.InUserData)) extraArgs.AddRange(LocalServer.ProfileArguments());
                     }
-                    start = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, modDirs, out _));
+                    var dirs = modDirs;
+                    start = await times.Step("Day8 profile", () => Task.Run(() => Day8Profile.Prepare(_game, coreDir, dirs, out _)));
                 }
                 // The server's branding on Day8's loading screen (what its own loading screen leaves open).
-                if (server?.Branding != null && (server.Branding.Background != null || server.Branding.Logo != null || server.Branding.AccentColor != null))
+                if (brandBg != null)
                 {
-                    var bg = await ImageCache.FileAsync(server.Branding.Background);
-                    var logo = await ImageCache.FileAsync(server.Branding.Logo);
+                    var bg = await brandBg;
+                    var logo = await brandLogo;
                     var accent = server.Branding.AccentColor != null && System.Text.RegularExpressions.Regex.IsMatch(server.Branding.AccentColor, "^#[0-9a-fA-F]{6}$") ? server.Branding.AccentColor : "";
                     extraArgs.Add($"-day8brand={(bg != null ? GameStarter.GamePath(bg) : "")}|{(logo != null ? GameStarter.GamePath(logo) : "")}|{accent}");
                 }
-                var r = await Task.Run(() => GameStarter.StartDetached(start, ip, port, null, server?.Name, false, loadscreen, extraArgs));
+                await trim;
+                var r = await times.Step("game start", () => Task.Run(() => GameStarter.StartDetached(start, ip, port, null, server?.Name, false, loadscreen, extraArgs)));
+                LauncherLog.Write(times.Summary());
                 await GameStarter.WaitForGame(r, 90, s => Dispatcher.UIThread.Post(() => SetStatus($"Waiting for 7 Days to Die… {s + 1} s", busyIndicator: true)));
                 if (r.GameRunning)
                 {
@@ -1327,6 +1342,7 @@ namespace Day8.Launcher.App
         }
 
         private Task<string> _nuiUpdate;
+        private NuiPackage.Info _nuiInfo;   // the last versions.json entry of the player's channel (its size for messages)
 
         /// <summary>
         /// Day8 NUI (the HTML engine) is part of Day8, like Day8Core: the launcher keeps the version of its channel
@@ -1342,6 +1358,7 @@ namespace Day8.Launcher.App
                 NuiPackage.Info info;
                 try { info = await NuiPackage.CheckAsync(_settings.UpdateChannel); }
                 catch (Exception e) { LauncherLog.Write("NUI: version check failed (" + e.Message + ")"); return NuiPackage.NewestInstalled(); }
+                _nuiInfo = info ?? _nuiInfo;
                 if (info == null) return NuiPackage.NewestInstalled();
                 var have = NuiPackage.Installed(info);
                 if (have != null) return have;
