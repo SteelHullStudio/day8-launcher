@@ -18,6 +18,20 @@ namespace Day8.Launcher
         /// <summary>Start through the Day8 profile: only Harmony + Day8Core (+ server content), the player's own mods stay off.</summary>
         public bool Day8ModsOnly { get; set; } = true;
 
+        /// <summary>
+        /// "Faster joining (experimental)", off by default: the game signs in to Steam and EOS as soon as its UI is ready
+        /// instead of after its start data (Day8Core's -day8earlylogin).
+        /// </summary>
+        public bool FasterJoining { get; set; }
+
+        /// <summary>The game arguments of the experimental settings that are switched on (none by default).</summary>
+        public List<string> ExperimentalGameArgs()
+        {
+            var args = new List<string>();
+            if (FasterJoining) args.Add("-day8earlylogin");
+            return args;
+        }
+
         /// <summary>Which launcher builds to update to: stable (default, tested releases) or development (newest, less tested).</summary>
         public string UpdateChannel { get; set; } = "stable";
 
@@ -102,12 +116,12 @@ namespace Day8.Launcher
                     g.Problems.RemoveAll(p => p.Contains("not installed through Steam"));
                     if (g.CompatDataPath == null && g.SteamRoot != null) g.CompatDataPath = Path.Combine(g.SteamRoot, "steamapps", "compatdata", SteamLocator.AppId);
                 }
-                else g.Problems.Add($"No 7DaysToDie.exe in the chosen game folder {GameDirOverride}");
+                else g.Problems.Add($"The 7 Days to Die folder chosen in Settings has no 7DaysToDie.exe ({GameDirOverride}). Choose the folder the game is in, or empty the field so the launcher finds the game itself.");
             }
             if (!GameInstall.IsWindows && !string.IsNullOrWhiteSpace(ProtonOverride))
             {
                 if (File.Exists(ProtonOverride)) { g.ProtonPath = ProtonOverride; g.ProtonName = Path.GetFileName(Path.GetDirectoryName(ProtonOverride)); g.Problems.RemoveAll(p => p.StartsWith("Proton was not found")); }
-                else g.Problems.Add($"The chosen Proton does not exist: {ProtonOverride}");
+                else g.Problems.Add($"The Proton chosen in Settings is not there any more ({ProtonOverride}). Choose another one in Settings, or \"Same as Steam\".");
             }
             return g;
         }

@@ -52,7 +52,7 @@ namespace Day8.Launcher
                 g.CompatDataPath = Path.Combine(lib, "steamapps", "compatdata", AppId);
                 break;
             }
-            if (g.GameExe == null) g.Problems.Add("7 Days to Die is not installed through Steam on this PC (no app manifest for 251570 found).");
+            if (g.GameExe == null) g.Problems.Add("7 Days to Die is not installed through Steam on this PC. Install it in Steam, or choose its folder under Settings → 7 Days to Die folder.");
 
             if (!GameInstall.IsWindows) FindProton(g);
             g.SteamRunning = IsSteamRunning();

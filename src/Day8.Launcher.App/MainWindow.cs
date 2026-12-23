@@ -893,6 +893,9 @@ namespace Day8.Launcher.App
             Row("Server list address", master, null);
             var day8Only = new CheckBox { Content = "Day8 mods only (recommended): start with 0_TFP_Harmony + Day8Core; your own mods stay off and untouched. Off: your own XML mods come along; mods with code (DLL) never do.", IsChecked = _settings.Day8ModsOnly, IsEnabled = Day8Profile.Supported };
             form.Children.Add(day8Only);
+            var faster = new CheckBox { Content = "Faster joining (experimental)", IsChecked = _settings.FasterJoining };
+            form.Children.Add(faster);
+            form.Children.Add(new TextBlock { Text = "The game signs in to Steam and EOS while it is still loading, which can save about 2 seconds per join. It is new and not yet tried by many players: if a join stops while signing in, switch it off.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
             var devChannel = new CheckBox { Content = "Development updates: get new launcher builds before they are released (less tested)", IsChecked = SelfUpdate.NormalizeChannel(_settings.UpdateChannel) == "development" };
             form.Children.Add(devChannel);
             var maximized = new CheckBox { Content = "Open the launcher full size (maximised)", IsChecked = _settings.StartMaximized };
@@ -908,6 +911,7 @@ namespace Day8.Launcher.App
                 _settings.MasterUrl = string.IsNullOrWhiteSpace(master.Text) ? ServerList.DefaultUrl : master.Text.Trim();
                 _settings.ProtonOverride = proton.SelectedIndex > 0 ? protons[proton.SelectedIndex - 1].path : null;
                 _settings.Day8ModsOnly = day8Only.IsChecked == true;
+                _settings.FasterJoining = faster.IsChecked == true;
                 var oldChannel = SelfUpdate.NormalizeChannel(_settings.UpdateChannel);
                 _settings.UpdateChannel = devChannel.IsChecked == true ? "development" : "stable";
                 _settings.StartMaximized = maximized.IsChecked == true;
@@ -1220,6 +1224,8 @@ namespace Day8.Launcher.App
                 var start = _game;
                 string loadscreen = null;
                 var extraArgs = server?.UiArgs() ?? new List<string>();
+                // Experimental settings the player switched on (Settings), only for a join of a server.
+                if (ip != null) extraArgs.AddRange(_settings.ExperimentalGameArgs());
                 // A server with a password: asked for (or the saved one checked) before anything is downloaded or started. The game
                 // gets it in a file it reads once and deletes, and connects with it at once (Day8Core 0.7.209+).
                 if (server != null && server.Password && ip != null)
@@ -1242,8 +1248,10 @@ namespace Day8.Launcher.App
                     try { (coreDir, coreVersion) = await times.Step("Day8Core", () => Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), server?.Day8Version, server?.Channel)); }
                     catch (Exception e)
                     {
-                        throw new LaunchFailure("day8", "Day8 could not be downloaded", e.Message,
-                            "Check your internet connection and press Retry.", "If it keeps failing, the Day8 site may be down for a moment: try again in a few minutes.");
+                        throw new LaunchFailure("day8", "Day8Core could not be downloaded", e.Message,
+                            "Check your internet connection and press Retry.",
+                            "Day8Core is the part of Day8 that runs inside the game. The launcher downloads each version once.",
+                            "If it keeps failing, the Day8 download server may be down for a moment: try again in a few minutes.");
                     }
                     var modDirs = new List<string>();
                     loadscreen = null;
@@ -1294,7 +1302,7 @@ namespace Day8.Launcher.App
                         // Day8 NUI is part of Day8: every server gets it, no question asked.
                         var nui = await times.Step("NUI", () => EnsureNui());
                         if (nui == null)
-                            throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "The HTML engine that draws this server's screens is missing and could not be downloaded.",
+                            throw new LaunchFailure("day8", "Day8 NUI could not be downloaded", "Day8 NUI draws the server's own screens in the game (menus, HUD, maps). It is not on this PC yet and could not be downloaded.",
                                 "Check your internet connection and press Retry.", $"It is downloaded once ({NuiPackage.SizeText(_nuiInfo)}); later updates are only needed when a new engine comes out.");
                         extraArgs.Add(NuiPackage.GameArg(nui));
                     }
@@ -1334,10 +1342,10 @@ namespace Day8.Launcher.App
                     ShowError(new LaunchFailure("you", "7 Days to Die did not start", $"{r.Problem}\nLog: {r.LogPath}",
                         "Check that Steam is running and that you are logged in.",
                         "Start 7 Days to Die once from Steam, close it, and press Retry.",
-                        "Still not? Open the log folder and send game-start.log to the server's support."), retry);
+                        "Still not? Press Open log folder and send game-start.log to Day8 support or to the server's owner."), retry);
             }
             catch (LaunchFailure f) { ShowError(f, retry); }
-            catch (Exception e) { ShowError(new LaunchFailure("day8", "Something went wrong while starting", e.ToString(), "Press Retry.", "If it keeps happening, open the log folder and send launcher.log to Day8 support."), retry); }
+            catch (Exception e) { ShowError(new LaunchFailure("day8", "Something went wrong while starting", e.ToString(), "Press Retry.", "If it keeps happening, press Open log folder and send launcher.log to Day8 support."), retry); }
             finally { SetBusy(false); }
         }
 
