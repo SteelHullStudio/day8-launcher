@@ -26,7 +26,15 @@ namespace Day8.Launcher
         public static Func<Day8Server, CancellationToken, Task<int?>> PlayersNow;
         public static int ProbeEveryMs = 500, ProbeGapMs = 200, ProbeTimeoutMs = 2000, PlayersEveryMs = 30_000;
 
-        private readonly LinePacer _pacer = new LinePacer();
+        /// <summary>The speed the downloads go back to (bytes a second) when somebody comes while they fill the line.</summary>
+        public const long StepBack = 128 * 1024;
+
+        private volatile LinePacer _pacer = new LinePacer();
+        private int _begun;
+        /// <summary>Goes up when somebody comes while the downloads fill the line. What is underway then (up to megabytes in the
+        /// receive buffers) would keep the line full long after the reading slows down, so a download that sees another number
+        /// lets its connection go and resumes on a new one.</summary>
+        public int Begun => Volatile.Read(ref _begun);
         private readonly string _url;
         private readonly Day8Server _server;
         private readonly CancellationTokenSource _stop = new CancellationTokenSource();
@@ -99,7 +107,21 @@ namespace Day8.Launcher
                         try
                         {
                             var n = await (PlayersNow ?? AskServer)(_server, ct).ConfigureAwait(false);
-                            if (n.HasValue) _players = Math.Max(0, n.Value);
+                            if (n.HasValue)
+                            {
+                                // Nobody was there, so the downloads filled the line, and a round trip timed now waits in
+                                // their own queue: that is not the line's own. First back to a slow speed, so the queue runs
+                                // empty and the line shows what it really does; then up again from there.
+                                if (_players == 0 && n.Value > 0 && Interlocked.Read(ref _bytes) > 0)
+                                {
+                                    _pacer = new LinePacer { StartRate = StepBack };
+                                    failed = 0;
+                                    _unpaced = false;
+                                    _players = n.Value;
+                                    Interlocked.Increment(ref _begun);
+                                }
+                                _players = Math.Max(0, n.Value);
+                            }
                         }
                         catch (Exception) when (!ct.IsCancellationRequested) { }
                     }

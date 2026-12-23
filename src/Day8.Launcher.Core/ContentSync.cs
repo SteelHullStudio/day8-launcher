@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -154,12 +155,33 @@ namespace Day8.Launcher
         private static string Root => DataRoot ?? Day8Profile.DataDir();
         /// <summary>How long the waits between tries are (tests shorten them); 1 = 1, 2 and 3 seconds.</summary>
         public static double RetryWaits = 1;
+        /// <summary>Seconds between two asks for a place at a server that sends as many files as it can (503), and how long one
+        /// file keeps asking before that counts as a failed try.</summary>
+        public static double BusyWaits = 1.5, BusyPatience = 600;
         public static string CacheDir() => Path.Combine(Root, "cache");
         public static string ServerDir(string serverId) => Path.Combine(Root, "servers", Safe(serverId));
         public static string CachePath(string sha) => Path.Combine(CacheDir(), sha.Substring(0, 2), sha);
 
         /// <summary>The server's files changed while we were reading them (it rebuilt its file list).</summary>
         public sealed class StaleContentException : Exception { public StaleContentException(string m) : base(m) { } }
+        /// <summary>503: the server sends 16 files at a time and a launcher asks for 8, so the third player who joins at the same
+        /// moment finds no place. That is not a failed try: one comes free.</summary>
+        private sealed class NoPlaceException : IOException { public NoPlaceException(string m) : base(m) { } }
+
+        /// <summary>Is this the server saying that it has no place now, or that it makes its list again (it restarted)? In its own
+        /// words: a proxy in between that refuses with 503 is no reason to wait.</summary>
+        private static async Task<bool> NoPlace(HttpResponseMessage resp, CancellationToken ct)
+        {
+            if ((int)resp.StatusCode != 503 || !(resp.Content.Headers.ContentLength is > 0 and < 200)) return false;
+            var says = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return says.StartsWith("busy", StringComparison.Ordinal) || says.Contains("still being built");
+        }
+
+        /// <summary>Somebody came while this download filled the server's line: it goes on from here on a new connection, slowly.</summary>
+        private sealed class SlowDownException : IOException { public SlowDownException() : base("somebody came on") { } }
+
+        private static Task WaitForPlace(CancellationToken ct) =>
+            Task.Delay(TimeSpan.FromSeconds(BusyWaits * (0.7 + 0.6 * Random.Shared.NextDouble())), ct);
 
         /// <summary>
         /// Syncs a server's files. When the server changes its files halfway (a mod update), this starts over
@@ -444,12 +466,14 @@ namespace Day8.Launcher
                 }
                 else TryDelete(PackedPart(target, f));   // the file's own part file is further along
             }
+            Stopwatch noPlace = null;
             for (int attempt = 1; ; attempt++)
             {
                 long counted = 0;
                 try
                 {
                     bool good;
+                    var begun = pace?.Begun ?? 0;
                     using (var dst = OpenPart(part) ?? throw new IOException($"{f.Path}: another program is downloading this file"))
                     using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                     {
@@ -474,7 +498,9 @@ namespace Day8.Launcher
                             if (code == 404 || code == 409 || code == 410)
                                 throw new StaleContentException($"{f.Path} is no longer on the server (its files changed); try again");
                             if (code == 416) { dst.SetLength(0); throw new IOException($"{f.Path}: the server refused to resume; starting over"); }
+                            if (await NoPlace(resp, ct).ConfigureAwait(false)) throw new NoPlaceException($"{f.Path}: the server is busy sending files to other players");
                             resp.EnsureSuccessStatusCode();
+                            noPlace = null;
                             if (have > 0 && !(code == 206 && resp.Content.Headers.ContentRange?.From == have))
                             {
                                 // A server without ranges (an older Day8Core) sent the whole file: start over.
@@ -494,6 +520,7 @@ namespace Day8.Launcher
                                 have += n;
                                 counted += n; onBytes(n);
                                 if (pace != null) await pace.Pass(n, ct).ConfigureAwait(false);
+                                if (pace != null && pace.Begun != begun && have < f.Size) throw new SlowDownException();
                             }
                         }
                         if (dst.Length < f.Size) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.Size} bytes");
@@ -505,6 +532,13 @@ namespace Day8.Launcher
                     catch (IOException) when (File.Exists(target) && new FileInfo(target).Length == f.Size) { try { File.Delete(part); } catch { } }
                     if (!string.IsNullOrEmpty(f.Packed) && HeightMapUnpacker.Knows(f.Packed)) TryDelete(PackedPart(target, f));
                     return;
+                }
+                catch (SlowDownException) when (!ct.IsCancellationRequested) { onBytes(-counted); attempt--; }
+                catch (NoPlaceException) when (!ct.IsCancellationRequested && (noPlace ??= Stopwatch.StartNew()).Elapsed.TotalSeconds < BusyPatience)
+                {
+                    onBytes(-counted);
+                    attempt--;
+                    await WaitForPlace(ct).ConfigureAwait(false);
                 }
                 catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && e is not StaleContentException)
                 {
@@ -537,10 +571,12 @@ namespace Day8.Launcher
                 onBytes(now - reported);
                 reported = now;
             }
+            Stopwatch noPlace = null;
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
+                    var begun = pace?.Begun ?? 0;
                     using var dst = OpenPart(packedPart) ?? throw new IOException($"{f.Path}: another program is downloading this file");
                     if (dst.Length > f.PackedSize) dst.SetLength(0);
                     long have = dst.Length;
@@ -562,7 +598,9 @@ namespace Day8.Launcher
                         }
                         if (code == 409 || code == 410) throw new StaleContentException($"{f.Path} is no longer on the server (its files changed); try again");
                         if (code == 416) { dst.SetLength(0); throw new IOException($"{f.Path}: the server refused to resume; starting over"); }
+                        if (await NoPlace(resp, ct).ConfigureAwait(false)) throw new NoPlaceException($"{f.Path}: the server is busy sending files to other players");
                         resp.EnsureSuccessStatusCode();
+                        noPlace = null;
                         if (have > 0 && !(code == 206 && resp.Content.Headers.ContentRange?.From == have))
                         {
                             if (code != 200) throw new IOException($"{f.Path}: the server answered {code} to a resume");
@@ -581,10 +619,18 @@ namespace Day8.Launcher
                             have += n;
                             Report(have);
                             if (pace != null) await pace.Pass(n, ct).ConfigureAwait(false);
+                            if (pace != null && pace.Begun != begun && have < f.PackedSize) throw new SlowDownException();
                         }
                     }
                     if (dst.Length < f.PackedSize) throw new IOException($"{f.Path}: the download broke off at {dst.Length} of {f.PackedSize} bytes");
                     break;
+                }
+                catch (SlowDownException) when (!ct.IsCancellationRequested) { Report(0); attempt--; }
+                catch (NoPlaceException) when (!ct.IsCancellationRequested && (noPlace ??= Stopwatch.StartNew()).Elapsed.TotalSeconds < BusyPatience)
+                {
+                    Report(0);
+                    attempt--;
+                    await WaitForPlace(ct).ConfigureAwait(false);
                 }
                 catch (Exception e) when (attempt < 3 && !ct.IsCancellationRequested && e is not StaleContentException)
                 {
