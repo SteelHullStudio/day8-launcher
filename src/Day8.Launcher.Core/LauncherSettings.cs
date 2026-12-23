@@ -24,11 +24,27 @@ namespace Day8.Launcher
         /// </summary>
         public bool FasterJoining { get; set; }
 
-        /// <summary>The game arguments of the experimental settings that are switched on (none by default).</summary>
-        public List<string> ExperimentalGameArgs()
+        /// <summary>The first Day8Core whose early login keeps the game's menu (older ones forget a login done while the start
+        /// data loads, and the join never starts).</summary>
+        public const string FirstEarlyLoginCore = "0.7.231";
+
+        /// <summary>
+        /// The game arguments of the experimental settings that are switched on (none by default), for the Day8Core version
+        /// this join starts the game with. Faster joining only with <see cref="FirstEarlyLoginCore"/> or newer; otherwise it is
+        /// left out and the log says why.
+        /// </summary>
+        public List<string> ExperimentalGameArgs(string coreVersion, Action<string> log = null)
         {
             var args = new List<string>();
-            if (FasterJoining) args.Add("-day8earlylogin");
+            if (FasterJoining)
+            {
+                if (ContentSync.AtLeast(coreVersion, FirstEarlyLoginCore)) args.Add("-day8earlylogin");
+                else log?.Invoke(string.IsNullOrEmpty(coreVersion)
+                    ? $"join: faster joining left out: the Day8Core version of this join is not known (it needs {FirstEarlyLoginCore} or newer)"
+                    : ContentSync.AtLeast(coreVersion, "0.0.0")
+                        ? $"join: faster joining left out: Day8Core {coreVersion} is older than {FirstEarlyLoginCore}, where a join could stop while signing in"
+                        : $"join: faster joining left out: Day8Core \"{coreVersion}\" is no version number (it needs {FirstEarlyLoginCore} or newer)");
+            }
             return args;
         }
 

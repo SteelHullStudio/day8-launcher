@@ -898,7 +898,7 @@ namespace Day8.Launcher.App
             form.Children.Add(day8Only);
             var faster = new CheckBox { Content = "Faster joining (experimental)", IsChecked = _settings.FasterJoining };
             form.Children.Add(faster);
-            form.Children.Add(new TextBlock { Text = "The game signs in to Steam and EOS while it is still loading, which can save about 2 seconds per join. It is new and not yet tried by many players: if a join stops while signing in, switch it off.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            form.Children.Add(new TextBlock { Text = "The game signs in to Steam and EOS while it is still loading, which can save about 2 seconds per join. It works on servers with Day8Core 0.7.231 or newer; with older ones the launcher leaves it out. It is new and not yet tried by many players: if a join stops while signing in, switch it off.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
             var devChannel = new CheckBox { Content = "Development updates: get new launcher builds before they are released (less tested)", IsChecked = SelfUpdate.NormalizeChannel(_settings.UpdateChannel) == "development" };
             form.Children.Add(devChannel);
             var maximized = new CheckBox { Content = "Open the launcher full size (maximised)", IsChecked = _settings.StartMaximized };
@@ -1227,8 +1227,6 @@ namespace Day8.Launcher.App
                 var start = _game;
                 string loadscreen = null;
                 var extraArgs = server?.UiArgs() ?? new List<string>();
-                // Experimental settings the player switched on (Settings), only for a join of a server.
-                if (ip != null) extraArgs.AddRange(_settings.ExperimentalGameArgs());
                 // A server with a password: asked for (or the saved one checked) before anything is downloaded or started. The game
                 // gets it in a file it reads once and deletes, and connects with it at once (Day8Core 0.7.209+).
                 if (server != null && server.Password && ip != null)
@@ -1256,6 +1254,9 @@ namespace Day8.Launcher.App
                             "Day8Core is the part of Day8 that runs inside the game. The launcher downloads each version once.",
                             "If it keeps failing, the Day8 download server may be down for a moment: try again in a few minutes.");
                     }
+                    // Experimental settings the player switched on (Settings), only for a join of a server and only with a
+                    // Day8Core that has them working (the version this join starts the game with).
+                    if (ip != null) extraArgs.AddRange(_settings.ExperimentalGameArgs(coreVersion, LauncherLog.Write));
                     var modDirs = new List<string>();
                     loadscreen = null;
                     // "Day8 mods only" off: the player's own mods come along (code mods are asked about below).
