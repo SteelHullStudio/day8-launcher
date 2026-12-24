@@ -21,6 +21,7 @@
     <ProjectReference Include="../Day8.Launcher.Core/Day8.Launcher.Core.csproj" />
     <EmbeddedResource Include="Assets/day8-256.png" LogicalName="day8.png" />
     <EmbeddedResource Include="Assets/day8-wordmark.png" LogicalName="day8-wordmark.png" />
+    <EmbeddedResource Include="Assets/presets/*.png" LogicalName="preset-%(Filename).png" />
     <AvaloniaResource Include="Assets/Fonts/SpaceGrotesk.ttf" />
   </ItemGroup>
 </Project>

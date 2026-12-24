@@ -7,6 +7,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Xml.Linq;
 
 namespace Day8.Launcher
@@ -302,6 +304,109 @@ namespace Day8.Launcher
             if (!string.Equals(Path.GetDirectoryName(full), parent, StringComparison.Ordinal) || !Directory.Exists(full) || !File.Exists(Path.Combine(full, "map_info.xml"))) return false;
             Directory.Delete(full, true);
             return true;
+        }
+
+        /// <summary>One step of making a world, and how long it took.</summary>
+        public sealed class MakeStep { public string Name; public TimeSpan Took; }
+
+        /// <summary>What making a world gave: its name (null when it was not made), the steps and why it failed.</summary>
+        public sealed class MakeResult { public string World, Error, Log; public bool Cancelled; public List<MakeStep> Steps = new List<MakeStep>(); public TimeSpan Total; }
+
+        /// <summary>
+        /// Makes a world with the game's own server: starts the own world's server with these options, waits until a new
+        /// world folder is complete and nothing in it has been written for <see cref="Quiet"/>, then stops the server and
+        /// removes the throw-away game it started in that world (Saves/&lt;world&gt;/&lt;game&gt;, that one folder only).
+        /// On cancel or failure the server is ended as well. <paramref name="step"/> gets the name of each new step.
+        /// </summary>
+        public static async Task<MakeResult> MakeAsync(GameInstall real, GameInstall shadow, LocalServerOptions o, string coreVersion, Action<string> step = null, CancellationToken ct = default, TimeSpan? limit = null)
+        {
+            var r = new MakeResult();
+            var dir = GeneratedDir();
+            var before = Names(dir);
+            var all = System.Diagnostics.Stopwatch.StartNew();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            string now = null;
+            void Next(string name)
+            {
+                if (now != null) r.Steps.Add(new MakeStep { Name = now, Took = sw.Elapsed });
+                sw.Restart(); now = name;
+                if (name != null) step?.Invoke(name);
+            }
+            LocalServerState state = null;
+            try
+            {
+                Next("Starting the game's server");
+                state = await Task.Run(() => LocalServer.Start(real, shadow, o, coreVersion)).ConfigureAwait(false);
+                r.Log = state.Log;
+                var until = DateTime.UtcNow + (limit ?? TimeSpan.FromMinutes(30));
+                var generating = false;
+                string done = null;
+                while (true)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow > until) throw new TimeoutException("the world was not made within " + (limit ?? TimeSpan.FromMinutes(30)).TotalMinutes + " minutes");
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                    var tail = LocalServer.Tail(state.Log, 400);
+                    if (LocalServer.Fatal(tail) is string fatal) throw new Exception(fatal);
+                    if (!generating && (LocalServer.Stage(tail) ?? "").StartsWith("generating")) { generating = true; Next("Making the world"); }
+                    done ??= NewWorld(dir, before);
+                    if (done != null && now != "Writing the files") Next("Writing the files");
+                    if (done != null && DateTime.UtcNow - LastWrite(done) > Quiet) break;
+                    if (LocalServer.Running() == null && done == null) throw new Exception("the server stopped before the world was made");
+                }
+                r.World = Path.GetFileName(done);
+                Next("Stopping the server");
+                // The world is made: whatever goes wrong while stopping, it is kept.
+                try { await StopAndClean(state, r.World, o.GameName).ConfigureAwait(false); }
+                catch (Exception e) { r.Error = "the world is made, but the server did not stop cleanly: " + e.Message; if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s); }
+                Next(null);
+            }
+            catch (Exception e)
+            {
+                r.Cancelled = e is OperationCanceledException;
+                r.Error = r.Cancelled ? null : e.Message;
+                Next(null);
+                if (state != null)
+                {
+                    if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
+                    // A world that was half made when it was cancelled is not a world: its folder goes too (only a new one).
+                    foreach (var d in Names(dir).Where(n => !before.Contains(n))) try { Directory.Delete(Path.Combine(dir, d), true); } catch { }
+                    foreach (var d in Directory.Exists(Path.Combine(LocalServer.UserDataDir(), "Saves")) ? Directory.GetDirectories(Path.Combine(LocalServer.UserDataDir(), "Saves")) : new string[0])
+                        try { var save = Path.Combine(d, o.GameName); if (Directory.Exists(save)) Directory.Delete(save, true); } catch { }
+                }
+                r.World = null;
+            }
+            r.Total = all.Elapsed;
+            return r;
+        }
+
+        private static string MadeInfoPath() => Path.Combine(LocalServer.UserDataDir(), "worldgen-made.json");
+
+        /// <summary>How a world was made (time, seed, preset), kept beside the worlds, not in them: a world's own folder stays as the game wrote it.</summary>
+        public static void SaveMadeInfo(string world, TimeSpan took, string seed, string preset)
+        {
+            var all = ReadMadeInfo();
+            all[world] = new Dictionary<string, string> { ["seconds"] = ((int)took.TotalSeconds).ToString(), ["seed"] = seed, ["preset"] = preset };
+            try { Directory.CreateDirectory(LocalServer.UserDataDir()); File.WriteAllText(MadeInfoPath(), JsonSerializer.Serialize(all)); } catch { }
+        }
+
+        public static Dictionary<string, Dictionary<string, string>> ReadMadeInfo()
+        {
+            try { return JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(File.ReadAllText(MadeInfoPath())) ?? new Dictionary<string, Dictionary<string, string>>(); }
+            catch { return new Dictionary<string, Dictionary<string, string>>(); }
+        }
+
+        /// <summary>How long a world folder must be quiet before it counts as made.</summary>
+        public static readonly TimeSpan Quiet = TimeSpan.FromSeconds(3);
+
+        private static async Task StopAndClean(LocalServerState state, string world, string game)
+        {
+            await LocalServer.StopAsync(state, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+            if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
+            var save = Path.Combine(LocalServer.UserDataDir(), "Saves", world, game);
+            if (Directory.Exists(save)) Directory.Delete(save, true);
+            var parent = Path.GetDirectoryName(save);
+            if (Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any()) Directory.Delete(parent);
         }
 
         /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as

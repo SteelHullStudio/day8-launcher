@@ -77,7 +77,8 @@ namespace Day8.Launcher.App
             {
                 var missing = p.Needs.Where(n => !packs.Any(c => c.Pack.Id.Equals(n, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)).ToList();
                 var on = _wgPreset == p.Id;
-                var body = new StackPanel { Spacing = 3, Width = 168 };
+                var body = new StackPanel { Spacing = 4, Width = 196 };
+                if (PresetPicture(p.Id) is Bitmap pic) body.Children.Add(new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) });
                 body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
@@ -131,16 +132,18 @@ namespace Day8.Launcher.App
                 Navigate("worldgen");
                 SetStatus("Settings taken from the code.");
             };
-            left.Children.Add(new StackPanel { Spacing = 4, Children =
+            var share = new StackPanel { Spacing = 4, Children =
             {
-                new TextBlock { Text = "Settings code (share it: the same code makes the same world)", Foreground = Muted, FontSize = 12 },
+                new TextBlock { Text = "Settings code: give it to someone and they make the very same world.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap },
                 code,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { copy, paste } },
-            } });
+            } };
 
             // Advanced: options that the packs bring (data driven)
             var shown = data.Options.Where(o => o.Needs == null || _wgPacksOn.Contains(o.Needs)).ToList();
             var adv = new StackPanel { Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+            adv.Children.Add(new TextBlock { Text = "Share", FontWeight = FontWeight.SemiBold, Foreground = Fg });
+            adv.Children.Add(share);
             if (shown.Count == 0)
                 adv.Children.Add(new TextBlock { Text = "The game's own generator takes a seed and a size. Land, towns and railway settings appear here when a pack that offers them (d8-world, d8-rails) is switched on.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
             foreach (var group in shown.GroupBy(o => o.Group ?? "More"))
@@ -156,9 +159,15 @@ namespace Day8.Launcher.App
             left.Children.Add(Heading2("Packs and add-ons"));
             left.Children.Add(new TextBlock
             {
-                Text = $"Off unless you switch them on. The launcher never downloads them: get one, unzip it, put its folder (with resource.lua) in {LocalServer.ResourcesDir()} and press Check again.",
+                Text = "Off unless you switch them on. The launcher never downloads them: get one, unzip it, put its folder (the one with resource.lua) in your resources folder and press Check again.",
                 Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap,
             });
+            var resPath = LocalServer.ResourcesDir();
+            var copyPath = new Button { Content = "Copy", FontSize = 11, Padding = new Thickness(8, 2) };
+            copyPath.Click += async (_, __) => { try { if (Clipboard != null) await Clipboard.SetTextAsync(resPath); SetStatus("Resources folder copied: " + resPath); } catch { } };
+            var pathText = new TextBlock { Text = ShortPath(resPath), Foreground = Fg, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 420 };
+            ToolTip.SetTip(pathText, resPath);
+            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "Resources folder:", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }, pathText, copyPath } });
             foreach (var c in packs) left.Children.Add(PackCard(c, ShowCode));
             var check = new Button { Content = "Check again" };
             check.Click += (_, __) => { Navigate("worldgen"); SetStatus("Resources folder read again."); };
@@ -304,6 +313,28 @@ namespace Day8.Launcher.App
             return dock;
         }
 
+        /// <summary>A short form of a long path: the home folder as ~.</summary>
+        private static string ShortPath(string path)
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return !string.IsNullOrEmpty(home) && path.StartsWith(home) ? "~" + path.Substring(home.Length) : path;
+        }
+
+        private static readonly Dictionary<string, Bitmap> _presetPictures = new Dictionary<string, Bitmap>();
+
+        /// <summary>The picture of a preset card (Assets/presets/&lt;id&gt;.png, made from a real map), or null.</summary>
+        private static Bitmap PresetPicture(string id)
+        {
+            if (_presetPictures.TryGetValue(id, out var b)) return b;
+            try
+            {
+                using var s = typeof(MainWindow).Assembly.GetManifestResourceStream("preset-" + id + ".png");
+                b = s == null ? null : new Bitmap(s);
+            }
+            catch { b = null; }
+            return _presetPictures[id] = b;
+        }
+
         private static Control Spaced(Control c) { c.Margin = new Thickness(8, 0, 0, 0); return c; }
 
         private async Task UseOnServer(MadeWorld w)
@@ -344,79 +375,49 @@ namespace Day8.Launcher.App
             return await tcs.Task;
         }
 
-        private void Step(string next, Stopwatch sw)
-        {
-            if (_wgStepNow != null) _wgSteps.Add((_wgStepNow, sw.Elapsed));
-            sw.Restart();
-            _wgStepNow = next;
-            if (_view == "worldgen") Navigate("worldgen");
-        }
-
-        /// <summary>
-        /// Makes the world with the game's own server: the chosen seed and size, only the packs that are on. Done as soon as
-        /// the world's files are complete and quiet; then the server stops and its throw-away save is removed.
-        /// </summary>
+        /// <summary>Makes the world with the game's own server (<see cref="WorldGen.MakeAsync"/>): the chosen seed and size, only the packs that are on.</summary>
         private async Task MakeWorld()
         {
             if (_busy) return;
             _game = await Task.Run(() => _settings.Detect());
-            if (!_game.Ready)
+            if (_game.GameExe == null || (!GameInstall.IsWindows && _game.ProtonPath == null))
             {
                 ShowError(new LaunchFailure("you", "7 Days to Die cannot be found yet", string.Join("\n", _game.Problems),
                     _game.Problems.Concat(new[] { "The world is made by the game's own server, so the game must be installed. Settings shows what the launcher found." }).ToArray()), () => MakeWorld());
                 return;
             }
             if (LocalServer.Running() != null) { SetStatus("Your own world's server still runs: stop it on the Singleplayer page first.", warn: true); return; }
-            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => WorldGen.CheckPacks(LocalServer.ResourcesDir()).FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null));
-            var dir = WorldGen.GeneratedDir();
-            var before = WorldGen.Names(dir);
+            if (GameStarter.AlreadyRunning()) { SetStatus("7 Days to Die is running: close it first, the world is made with the same game files.", warn: true); return; }
+            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
+            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null));
             _wgSteps.Clear();
             _wgCancel = new CancellationTokenSource();
-            var ct = _wgCancel.Token;
-            var sw = Stopwatch.StartNew();
-            var all = Stopwatch.StartNew();
-            LocalServerState state = null;
             SetBusy(true);
             try
             {
-                Step("Getting Day8 ready", sw);
+                _wgStepNow = "Getting Day8 ready";
+                Navigate("worldgen");
+                var sw = Stopwatch.StartNew();
                 var (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), null, SelfUpdate.NormalizeChannel(_settings.UpdateChannel));
                 var shadow = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, new string[0], out _));
-                Step("Starting the game's server", sw);
-                state = await Task.Run(() => LocalServer.Start(_game, shadow, o, coreVersion));
-                string world = null;
-                var generating = false;
-                var until = DateTime.UtcNow.AddMinutes(30);
-                while (world == null)
+                _wgSteps.Add(("Getting Day8 ready", sw.Elapsed));
+                var r = await WorldGen.MakeAsync(_game, shadow, o, coreVersion, name => Dispatcher.UIThread.Post(() =>
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (DateTime.UtcNow > until) throw new TimeoutException("The world was not made within 30 minutes.");
-                    await Task.Delay(1000, ct);
-                    var tail = LocalServer.Tail(state.Log, 400);
-                    if (LocalServer.Fatal(tail) is string fatal) throw new Exception(fatal);
-                    if (!generating && (LocalServer.Stage(tail) ?? "").StartsWith("generating")) { generating = true; Step("Making the world (seed " + o.WorldGenSeed + ")", sw); }
-                    var done = WorldGen.NewWorld(dir, before);
-                    // complete and nothing written for 3 seconds: the game has finished it
-                    if (done != null && DateTime.UtcNow - WorldGen.LastWrite(done) > TimeSpan.FromSeconds(3)) world = Path.GetFileName(done);
-                    if (LocalServer.Running() == null) throw new Exception("The server stopped before the world was made. Its log: " + state.Log);
+                    _wgStepNow = name;
+                    SetStatus(name + "…", busyIndicator: true);
+                    if (_view == "worldgen") Navigate("worldgen");
+                }), _wgCancel.Token);
+                _wgSteps.AddRange(r.Steps.Select(x => (x.Name, x.Took)));
+                _wgStepNow = null;
+                if (r.World != null)
+                {
+                    _wgWorld = r.World;
+                    WorldGen.SaveMadeInfo(r.World, r.Total + _wgSteps[0].took, o.WorldGenSeed, _wgPreset);
+                    SetStatus($"{r.World} is made, in {(r.Total + _wgSteps[0].took).TotalSeconds:0} s." + (r.Error != null ? " " + r.Error : ""), warn: r.Error != null);
                 }
-                Step("Stopping the server", sw);
-                await LocalServer.StopAsync(state, TimeSpan.FromSeconds(20));
-                if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
-                // The throw-away game the server started in the new world: only that one folder.
-                var save = Path.Combine(LocalServer.UserDataDir(), "Saves", world, o.GameName);
-                try { if (Directory.Exists(save)) Directory.Delete(save, true); } catch { }
-                _wgWorld = world;
-                _wgStepNow = null;
-                _wgSteps.Add(("Stopping the server", sw.Elapsed));
-                SetStatus($"{world} is made, in {all.Elapsed.TotalSeconds:0} s.");
+                else SetStatus(r.Cancelled ? "Stopped: no world was made." : "The world was not made: " + r.Error + (r.Log != null ? " (log: " + r.Log + ")" : ""), warn: !r.Cancelled);
             }
-            catch (Exception e)
-            {
-                if (state != null && LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
-                _wgStepNow = null;
-                SetStatus(e is OperationCanceledException ? "Stopped: no world was made." : "The world was not made: " + e.Message, warn: !(e is OperationCanceledException));
-            }
+            catch (Exception e) { _wgStepNow = null; SetStatus("The world was not made: " + e.Message, warn: true); }
             finally
             {
                 _wgCancel = null;

@@ -133,6 +133,7 @@ internal static class Program
                 case "join": return await Join(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")), args.Contains("--dry-run"), args.Contains("--force"), args.Contains("--all-mods"));
                 case "mods": return Mods(args.Skip(1).FirstOrDefault(a => !a.StartsWith("--")));
                 case "solo": return await Solo(args);
+                case "worldgen": return await WorldGenCmd(args);
                 case "convert": return Convert(args);
                 case "diagnose": return Diagnose(args);
                 default:
@@ -438,6 +439,42 @@ internal static class Program
         if (Console.IsInputRedirected) { Console.WriteLine("Add --without-code-mods to continue without them."); return false; }
         Console.Write("Continue without these mods? [y/N] ");
         return (Console.ReadLine() ?? "").Trim().ToLowerInvariant().StartsWith("y");
+    }
+
+    /// <summary>
+    /// day8-launcher worldgen --seed S [--size 6144] [--prefix DIR] [--pack name]...: makes a world with the game's own
+    /// server, as the World generator tab does, and prints each step with its time. Ctrl+C cancels (the server ends, a half
+    /// made world is removed). --prefix uses another Proton prefix than the game's own (for tests).
+    /// </summary>
+    private static async Task<int> WorldGenCmd(string[] args)
+    {
+        string Opt(string n) => args.SkipWhile(a => a != n).Skip(1).FirstOrDefault();
+        var seed = Opt("--seed") ?? WorldGen.RandomSeed();
+        var size = int.TryParse(Opt("--size"), out var z) ? z : 6144;
+        if (!WorldGen.ValidSeed(seed) || !WorldGen.Data.Sizes.Contains(size)) throw new Exception("a seed without quotes, and a size of " + string.Join(", ", WorldGen.Data.Sizes));
+        var g = LauncherSettings.Load().Detect();
+        if (Opt("--prefix") is string prefix) { System.IO.Directory.CreateDirectory(prefix); g.CompatDataPath = System.IO.Path.GetFullPath(prefix); }
+        if (g.GameExe == null || (!GameInstall.IsWindows && g.ProtonPath == null)) throw new Exception("the game (and Proton) were not found: " + string.Join("; ", g.Problems));
+        if (LocalServer.Running() != null) throw new Exception("the own world's server still runs: 'day8-launcher solo stop' first");
+        var packs = args.Select((a, i) => (a, i)).Where(x => x.a == "--pack").Select(x => args.ElementAtOrDefault(x.i + 1)).Where(x => x != null).ToList();
+        var o = WorldGen.MakeOptions(seed, size, packs);
+        Console.WriteLine($"World: seed {seed}, size {size}, packs {(packs.Count == 0 ? "none" : string.Join(", ", packs))}, prefix {g.CompatDataPath}");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var (coreDir, ver) = await Day8Profile.EnsureDay8Core(_ => { }, null, SelfUpdate.NormalizeChannel(LauncherSettings.Load().UpdateChannel));
+        var shadow = Day8Profile.Prepare(g, coreDir, new string[0], out _);
+        Console.WriteLine($"  {sw.Elapsed.TotalSeconds,6:0.0} s  Getting Day8 ready (Day8Core {ver})");
+        using var cts = new System.Threading.CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; Console.WriteLine("  cancelling…"); cts.Cancel(); };
+        var started = DateTime.Now;
+        var r = await WorldGen.MakeAsync(g, shadow, o, ver, n => Console.WriteLine($"  {DateTime.Now:HH:mm:ss} {n}…"), cts.Token);
+        foreach (var st in r.Steps) Console.WriteLine($"  {st.Took.TotalSeconds,6:0.0} s  {st.Name}");
+        Console.WriteLine($"  {r.Total.TotalSeconds,6:0.0} s  in all (server log {r.Log})");
+        if (r.World == null) { Console.WriteLine(r.Cancelled ? "Cancelled: no world was made." : "Not made: " + r.Error); return r.Cancelled ? 130 : 1; }
+        WorldGen.SaveMadeInfo(r.World, sw.Elapsed, seed, "classic");
+        var dir = System.IO.Path.Combine(WorldGen.GeneratedDir(), r.World);
+        Console.WriteLine($"Made: {r.World} in {dir}" + (r.Error != null ? " (" + r.Error + ")" : ""));
+        foreach (var f in new System.IO.DirectoryInfo(dir).GetFiles().OrderBy(f => f.Name)) Console.WriteLine($"  {f.Length,12:N0}  {f.Name}");
+        return 0;
     }
 
     /// <summary>day8-launcher solo ...: singleplayer through a local Day8 server.</summary>
