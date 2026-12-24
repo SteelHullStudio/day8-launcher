@@ -111,16 +111,12 @@ namespace Day8.Launcher
         /// Starts a program of the game install detached from the launcher (the game, or the game as a local server) and
         /// returns at once. Its output (on Linux Proton's too) goes to <paramref name="log"/>. <paramref name="ownEnvironment"/>:
         /// on Windows the variables go to this process only, not to the launcher (and so not to later starts).
+        /// <paramref name="background"/>: a program that works for the game on the same PC (the singleplayer server) gives way
+        /// to it. On Windows its process runs below normal priority; it still gets all the processor time the game leaves.
+        /// On Linux nothing is lowered: under Proton the server and the game share one prefix and so one wineserver (and its
+        /// services), started by whichever program comes first, the server. Lowered with the server, the game would wait for a
+        /// slower wineserver; no lower priority is better than a slower game.
         /// </summary>
-        /// <summary>
-        /// A program that works for the game on the same PC (the singleplayer server) gives way to it: a little lower processor
-        /// priority (nice 5; Windows: below normal) and the lowest disk priority of the normal class, so a world save or a
-        /// busy second program never takes a frame from the game. It still gets all the processor time the game leaves.
-        /// </summary>
-        public const int BackgroundNice = 5;
-        /// <summary>The systemd properties of a program that gives way to the game (a user unit may lower its own priority).</summary>
-        public static readonly string[] BackgroundUnitProperties = { "Nice=" + BackgroundNice, "IOSchedulingClass=best-effort", "IOSchedulingPriority=7", "CPUWeight=50", "IOWeight=25" };
-
         public static StartResult StartProcess(GameInstall g, string file, List<string> args, Dictionary<string, string> env, string log, string unitPrefix, string title, bool ownEnvironment = false, bool background = false)
         {
             var r = new StartResult { LogPath = log, Command = Describe(file, args) };
@@ -164,7 +160,6 @@ namespace Day8.Launcher
                 foreach (var a in new[] { "--user", $"--unit={unit}", "--collect", "--quiet", $"--working-directory={g.GameDir}",
                                           "-p", $"StandardOutput=append:{log}", "-p", $"StandardError=append:{log}" })
                     sr.ArgumentList.Add(a);
-                if (background) foreach (var prop in BackgroundUnitProperties) { sr.ArgumentList.Add("-p"); sr.ArgumentList.Add(prop); }
                 foreach (var kv in env) sr.ArgumentList.Add($"--setenv={kv.Key}={kv.Value}");
                 sr.ArgumentList.Add(file);
                 foreach (var a in args) sr.ArgumentList.Add(a);
@@ -192,10 +187,7 @@ namespace Day8.Launcher
                 WorkingDirectory = g.GameDir,
             };
             psi.ArgumentList.Add("-c");
-            // A program that gives way to the game: nice (and ionice where it is there); both keep the pid, they exec the program.
-            psi.ArgumentList.Add(background
-                ? $"if command -v ionice >/dev/null 2>&1; then set -- ionice -c2 -n7 \"$@\"; fi; setsid nice -n {BackgroundNice} \"$@\" >>\"$DAY8_LOG\" 2>&1 </dev/null & echo $!"
-                : "setsid \"$@\" >>\"$DAY8_LOG\" 2>&1 </dev/null & echo $!");
+            psi.ArgumentList.Add("setsid \"$@\" >>\"$DAY8_LOG\" 2>&1 </dev/null & echo $!");
             psi.ArgumentList.Add("day8-start");
             psi.ArgumentList.Add(file);
             foreach (var a in args) psi.ArgumentList.Add(a);
