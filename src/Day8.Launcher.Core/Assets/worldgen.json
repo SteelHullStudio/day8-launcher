@@ -1,0 +1,13 @@
+{
+  "presets": [
+    { "id": "classic", "name": "Classic", "what": "The game's own generator, the same world as its own menu makes for this seed and size.", "needs": [] },
+    { "id": "green-island", "name": "Green island", "what": "One green island in the sea, a dangerous edge, no snow or desert.", "needs": [ "d8-world" ], "luaPreset": "green-island" }
+  ],
+  "sizes": [ 6144, 8192, 10240 ],
+  "options": [],
+  "packs": [
+    { "id": "d8-world", "name": "d8-world", "what": "Shapes the world it makes: an island, the biomes, the coast and how far you can go.", "minVersion": "0.1.0" },
+    { "id": "d8-rails", "name": "d8-rails", "what": "Lays a railway through the world, with towns along the line." },
+    { "id": "prefab-pack", "kind": "prefabs", "what": "More places to find: buildings and points of interest for towns and the wilderness.", "hiddenUntilFound": true }
+  ]
+}

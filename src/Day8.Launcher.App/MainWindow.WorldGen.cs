@@ -1,0 +1,428 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace Day8.Launcher.App
+{
+    /// <summary>
+    /// The World generator tab: settings on the left, the map on the right. The world is made by the game itself (the own
+    /// world's server, stopped as soon as the world's files are there); packs and add-ons are found in the resources folder,
+    /// off until the player switches them on, and never downloaded by the launcher.
+    /// </summary>
+    public partial class MainWindow
+    {
+        private string _wgPreset = "classic";
+        private string _wgSeed;
+        private int _wgSize = 6144;
+        private readonly HashSet<string> _wgPacksOn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _wgOptions = new Dictionary<string, string>();
+        private string _wgWorld;                 // the world shown on the right
+        private CancellationTokenSource _wgCancel;
+        private readonly List<(string step, TimeSpan took)> _wgSteps = new List<(string, TimeSpan)>();
+        private string _wgStepNow;
+
+        public void ShowWorldGen() => Navigate("worldgen");
+
+        /// <summary>The settings as the code shares them.</summary>
+        private Dictionary<string, string> WorldSettings()
+        {
+            var d = new Dictionary<string, string>(_wgOptions) { ["preset"] = _wgPreset, ["seed"] = _wgSeed, ["size"] = _wgSize.ToString() };
+            if (_wgPacksOn.Count > 0) d["packs"] = string.Join(",", _wgPacksOn.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+            return d;
+        }
+
+        private void ApplySettings(Dictionary<string, string> d)
+        {
+            if (d.TryGetValue("preset", out var p) && WorldGen.Data.Presets.Any(x => x.Id == p)) _wgPreset = p;
+            if (d.TryGetValue("seed", out var s) && WorldGen.ValidSeed(s)) _wgSeed = s;
+            if (d.TryGetValue("size", out var z) && int.TryParse(z, out var n) && WorldGen.Data.Sizes.Contains(n)) _wgSize = n;
+            _wgPacksOn.Clear();
+            if (d.TryGetValue("packs", out var packs)) foreach (var x in packs.Split(',', StringSplitOptions.RemoveEmptyEntries)) _wgPacksOn.Add(x);
+            _wgOptions.Clear();
+            foreach (var o in WorldGen.Data.Options) if (d.TryGetValue(o.Id, out var v)) _wgOptions[o.Id] = v;
+        }
+
+        private static string SizeText(int size) => $"{size / 1024} km ({size})";
+
+        private Control BuildWorldGen()
+        {
+            _wgSeed ??= WorldGen.RandomSeed();
+            var data = WorldGen.Data;
+            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
+            // A pack that is not there (any more) cannot stay on.
+            _wgPacksOn.RemoveWhere(id => !packs.Any(c => c.Pack.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found));
+            var made = WorldGen.Made();
+            if (_wgWorld != null && !made.Any(w => w.Name == _wgWorld)) _wgWorld = null;
+            _wgWorld ??= made.FirstOrDefault()?.Name;
+
+            var left = new StackPanel { Spacing = 10, Margin = new Thickness(20, 16, 14, 20) };
+            left.Children.Add(new TextBlock { Text = "World generator", FontSize = 26, FontWeight = FontWeight.Bold, FontFamily = Heading, Foreground = Fg });
+            left.Children.Add(new TextBlock { Text = "Make a world for your own game or your server. The same seed and settings always make the same world.", Foreground = Muted, TextWrapping = TextWrapping.Wrap });
+
+            // 1. Start from
+            left.Children.Add(Heading2("Start from"));
+            var presets = new WrapPanel { Orientation = Orientation.Horizontal };
+            foreach (var p in data.Presets)
+            {
+                var missing = p.Needs.Where(n => !packs.Any(c => c.Pack.Id.Equals(n, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)).ToList();
+                var on = _wgPreset == p.Id;
+                var body = new StackPanel { Spacing = 3, Width = 168 };
+                body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
+                body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
+                if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
+                var b = new Button
+                {
+                    Content = body, Padding = new Thickness(12, 10), Margin = new Thickness(0, 0, 8, 8), IsEnabled = missing.Count == 0,
+                    Background = on ? Brush.Parse("#2a1d16") : Panel, BorderBrush = on ? Accent : Line, BorderThickness = new Thickness(on ? 2 : 1),
+                    VerticalAlignment = VerticalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top,
+                };
+                var id = p.Id;
+                b.Click += (_, __) =>
+                {
+                    _wgPreset = id;
+                    foreach (var n in data.Presets.First(x => x.Id == id).Needs) _wgPacksOn.Add(n);
+                    Navigate("worldgen");
+                };
+                presets.Children.Add(b);
+            }
+            left.Children.Add(presets);
+
+            // Seed, size
+            var seed = new TextBox { Text = _wgSeed, Width = 200, Watermark = "Seed" };
+            var code = new TextBox { IsReadOnly = true, FontSize = 11, Foreground = Muted, TextWrapping = TextWrapping.NoWrap, HorizontalAlignment = HorizontalAlignment.Stretch };
+            void ShowCode() => code.Text = WorldGen.Code(WorldSettings());
+            seed.TextChanged += (_, __) => { var t = (seed.Text ?? "").Trim(); if (WorldGen.ValidSeed(t)) { _wgSeed = t; ShowCode(); } };
+            var dice = new Button { Content = "Roll", Padding = new Thickness(12, 5) };
+            ToolTip.SetTip(dice, "A new random seed");
+            dice.Click += (_, __) => seed.Text = WorldGen.RandomSeed();
+            var size = new ComboBox { MinWidth = 150 };
+            foreach (var z in data.Sizes) size.Items.Add(SizeText(z));
+            size.SelectedIndex = Math.Max(0, data.Sizes.IndexOf(_wgSize));
+            size.SelectionChanged += (_, __) => { if (size.SelectedIndex >= 0) { _wgSize = data.Sizes[size.SelectedIndex]; ShowCode(); } };
+            Control Field(string label, Control c) => new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 14, 6), Children = { new TextBlock { Text = label, Foreground = Muted, FontSize = 12 }, c } };
+            left.Children.Add(new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Children = { Field("Seed", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { seed, dice } }), Field("Size", size) },
+            });
+            left.Children.Add(new TextBlock { Text = "Bigger worlds take longer to make and to load; 6 km suits one to four players.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+
+            // Settings code: copy to share, paste to take over
+            var copy = new Button { Content = "Copy" };
+            copy.Click += async (_, __) => { try { if (Clipboard != null) await Clipboard.SetTextAsync(code.Text); SetStatus("Settings code copied."); } catch { } };
+            var paste = new Button { Content = "Paste a code" };
+            paste.Click += async (_, __) =>
+            {
+                var text = Clipboard != null ? await Clipboard.GetTextAsync() : null;
+                var d = WorldGen.FromCode(text);
+                if (d == null) { SetStatus("The clipboard holds no world settings code (it starts with " + WorldGen.CodePrefix + ").", warn: true); return; }
+                ApplySettings(d);
+                Navigate("worldgen");
+                SetStatus("Settings taken from the code.");
+            };
+            left.Children.Add(new StackPanel { Spacing = 4, Children =
+            {
+                new TextBlock { Text = "Settings code (share it: the same code makes the same world)", Foreground = Muted, FontSize = 12 },
+                code,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { copy, paste } },
+            } });
+
+            // Advanced: options that the packs bring (data driven)
+            var shown = data.Options.Where(o => o.Needs == null || _wgPacksOn.Contains(o.Needs)).ToList();
+            var adv = new StackPanel { Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
+            if (shown.Count == 0)
+                adv.Children.Add(new TextBlock { Text = "The game's own generator takes a seed and a size. Land, towns and railway settings appear here when a pack that offers them (d8-world, d8-rails) is switched on.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            foreach (var group in shown.GroupBy(o => o.Group ?? "More"))
+            {
+                adv.Children.Add(new TextBlock { Text = group.Key, FontWeight = FontWeight.SemiBold, Foreground = Fg });
+                var row = new WrapPanel { Orientation = Orientation.Horizontal };
+                foreach (var o in group) row.Children.Add(Field(o.Label, OptionControl(o, ShowCode)));
+                adv.Children.Add(row);
+            }
+            left.Children.Add(new Expander { Header = "Advanced", Content = adv, HorizontalAlignment = HorizontalAlignment.Stretch });
+
+            // Packs and add-ons
+            left.Children.Add(Heading2("Packs and add-ons"));
+            left.Children.Add(new TextBlock
+            {
+                Text = $"Off unless you switch them on. The launcher never downloads them: get one, unzip it, put its folder (with resource.lua) in {LocalServer.ResourcesDir()} and press Check again.",
+                Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            });
+            foreach (var c in packs) left.Children.Add(PackCard(c, ShowCode));
+            var check = new Button { Content = "Check again" };
+            check.Click += (_, __) => { Navigate("worldgen"); SetStatus("Resources folder read again."); };
+            var openRes = new Button { Content = "Open the resources folder" };
+            openRes.Click += (_, __) => { Directory.CreateDirectory(LocalServer.ResourcesDir()); OpenFolder(LocalServer.ResourcesDir()); };
+            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { check, openRes } });
+
+            // Make world
+            var make = new Button { Content = "Make world", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 16, Padding = new Thickness(22, 10), IsEnabled = !_busy, Tag = "play" };
+            make.Click += async (_, __) => await MakeWorld();
+            _playButtons.Add(make);
+            var cancel = new Button { Content = "Cancel", IsVisible = _wgCancel != null };
+            cancel.Click += (_, __) => _wgCancel?.Cancel();
+            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 10, 0, 0), Children = { make, cancel } });
+            left.Children.Add(new TextBlock { Text = "The game makes the world on its own server on this PC, without starting the game; the server stops as soon as the world is there.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            ShowCode();
+
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            var leftScroll = new ScrollViewer { Content = left, Width = Bounds.Width >= 1600 ? 640 : 520, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+            g.Children.Add(leftScroll);
+            var right = WorldView(made);
+            Grid.SetColumn(right, 1); g.Children.Add(right);
+            return g;
+        }
+
+        private Control OptionControl(WorldOption o, Action changed)
+        {
+            var value = _wgOptions.TryGetValue(o.Id, out var v) ? v : o.Default;
+            Control c;
+            if (o.Kind == "switch")
+            {
+                var cb = new CheckBox { IsChecked = value == "true" };
+                cb.IsCheckedChanged += (_, __) => { _wgOptions[o.Id] = cb.IsChecked == true ? "true" : "false"; changed(); };
+                c = cb;
+            }
+            else if (o.Kind == "number")
+            {
+                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? 0), Maximum = (decimal)(o.Max ?? 100), Width = 140 };
+                n.ValueChanged += (_, __) => { _wgOptions[o.Id] = (n.Value ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture); changed(); };
+                c = n;
+            }
+            else
+            {
+                var box = new ComboBox { MinWidth = 140 };
+                foreach (var ch in o.Choices) box.Items.Add(ch);
+                box.SelectedItem = value;
+                box.SelectionChanged += (_, __) => { if (box.SelectedItem is string s) { _wgOptions[o.Id] = s; changed(); } };
+                c = box;
+            }
+            if (!string.IsNullOrEmpty(o.Help)) ToolTip.SetTip(c, o.Help);
+            return c;
+        }
+
+        private Control PackCard(PackCheck c, Action changed)
+        {
+            var p = c.Pack;
+            var ok = c.State == PackState.Found;
+            var sw = new ToggleSwitch { IsChecked = ok && _wgPacksOn.Contains(p.Id), IsEnabled = ok, OnContent = "On", OffContent = "Off", VerticalAlignment = VerticalAlignment.Top };
+            sw.IsCheckedChanged += (_, __) => { if (sw.IsChecked == true) _wgPacksOn.Add(p.Id); else _wgPacksOn.Remove(p.Id); changed(); };
+            var text = new StackPanel { Spacing = 3 };
+            text.Children.Add(new TextBlock { Text = c.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
+            text.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = c.Line, FontSize = 12, Foreground = ok ? Good : c.State == PackState.NotFound ? Muted : Warn });
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
+            if (p.Nexus is int id)
+            {
+                var get = new Button { Content = "Get it on Nexus" };
+                get.Click += (_, __) => OpenUrl(ResourceLinks.Nexus(id));
+                buttons.Children.Add(get);
+            }
+            else if (!ok) buttons.Children.Add(new TextBlock { Text = "Not public yet", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            var open = new Button { Content = "Open the folder" };
+            var dir = c.Dir ?? LocalServer.ResourcesDir();
+            open.Click += (_, __) => { Directory.CreateDirectory(dir); OpenFolder(dir); };
+            buttons.Children.Add(open);
+            text.Children.Add(buttons);
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            g.Children.Add(text);
+            Grid.SetColumn(sw, 1); g.Children.Add(sw);
+            return Card(g);
+        }
+
+        private Control WorldView(List<MadeWorld> made)
+        {
+            var w = made.FirstOrDefault(x => x.Name == _wgWorld);
+            var dock = new DockPanel { Margin = new Thickness(6, 16, 20, 20) };
+
+            var head = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
+            if (made.Count > 0)
+            {
+                var pick = new ComboBox { MinWidth = 260 };
+                foreach (var m in made) pick.Items.Add(m.Name);
+                pick.SelectedItem = _wgWorld;
+                pick.SelectionChanged += (_, __) => { if (pick.SelectedItem is string s && s != _wgWorld) { _wgWorld = s; Navigate("worldgen"); } };
+                head.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { new TextBlock { Text = "Your worlds", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center }, pick } });
+            }
+            DockPanel.SetDock(head, Dock.Top); dock.Children.Add(head);
+
+            // Steps of the making, with their times
+            if (_wgSteps.Count > 0 || _wgStepNow != null)
+            {
+                var steps = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 0, 8) };
+                foreach (var (step, took) in _wgSteps) steps.Children.Add(new TextBlock { Text = $"✓ {step}  {took.TotalSeconds:0} s", Foreground = Good, FontSize = 12 });
+                if (_wgStepNow != null) steps.Children.Add(new TextBlock { Text = "… " + _wgStepNow, Foreground = Fg, FontSize = 12 });
+                DockPanel.SetDock(steps, Dock.Top); dock.Children.Add(steps);
+            }
+
+            if (w != null)
+            {
+                var info = new StackPanel { Spacing = 6, Margin = new Thickness(0, 10, 0, 0) };
+                info.Children.Add(new TextBlock { Text = w.Name, FontSize = 20, FontWeight = FontWeight.SemiBold, FontFamily = Heading, Foreground = Fg });
+                info.Children.Add(new TextBlock { Text = string.Join("  ·  ", new[] { w.Size > 0 ? SizeText(w.Size) : null, w.Seed != null ? "seed " + w.Seed : null, "made " + w.Made.ToLocalTime().ToString("d MMM HH:mm") }.Where(x => x != null)), Foreground = Muted, FontSize = 12 });
+                var play = new Button { Content = "Play", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, Padding = new Thickness(20, 8), IsEnabled = !_busy, Tag = "play" };
+                var name = w.Name;
+                play.Click += async (_, __) =>
+                {
+                    var game = NewGameName(LocalServer.Saves());
+                    await PlaySingleplayer(new LocalServerOptions { World = name, GameName = game });
+                };
+                _playButtons.Add(play);
+                var server = new Button { Content = "Use on my server" };
+                server.Click += async (_, __) => await UseOnServer(w);
+                var another = new Button { Content = "Make another" };
+                another.Click += (_, __) => { _wgSeed = WorldGen.RandomSeed(); Navigate("worldgen"); };
+                var del = new Button { Content = "Delete", Foreground = Warn };
+                del.Click += async (_, __) => await DeleteWorld(w);
+                var folder = new Button { Content = "Open the folder" };
+                folder.Click += (_, __) => OpenFolder(w.Dir);
+                info.Children.Add(new WrapPanel { Orientation = Orientation.Horizontal, Children = { play, Spaced(server), Spaced(another), Spaced(folder), Spaced(del) } });
+                DockPanel.SetDock(info, Dock.Bottom); dock.Children.Add(info);
+            }
+
+            Control map;
+            Bitmap bmp = null;
+            try { if (w?.Picture != null) { using var s = File.OpenRead(w.Picture); bmp = Bitmap.DecodeToWidth(s, 1024); } } catch { }
+            if (bmp != null) map = new Image { Source = bmp, Stretch = Stretch.Uniform };
+            else map = new TextBlock
+            {
+                Text = w == null ? "No world made yet.\nChoose a start, a seed and a size, and press Make world." : "This world has no map picture.",
+                Foreground = Muted, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap,
+            };
+            dock.Children.Add(new Border { Child = map, Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(8) });
+            return dock;
+        }
+
+        private static Control Spaced(Control c) { c.Margin = new Thickness(8, 0, 0, 0); return c; }
+
+        private async Task UseOnServer(MadeWorld w)
+        {
+            var top = TopLevel.GetTopLevel(this);
+            var file = top == null ? null : await top.StorageProvider.SaveFilePickerAsync(new Avalonia.Platform.Storage.FilePickerSaveOptions { Title = "Save the world as a zip", SuggestedFileName = w.Name + ".zip", DefaultExtension = "zip" });
+            var path = file?.TryGetLocalPath();
+            if (path == null) return;
+            SetStatus("Packing " + w.Name + "…", busyIndicator: true);
+            try { await Task.Run(() => WorldGen.Zip(w.Dir, path)); }
+            catch (Exception e) { SetStatus("The zip could not be made: " + e.Message, warn: true); return; }
+            var lines = WorldGen.ServerLines(w.Name);
+            try { if (Clipboard != null) await Clipboard.SetTextAsync(lines); } catch { }
+            SetStatus($"Saved {Path.GetFileName(path)}. Unzip it in your server's GeneratedWorlds folder; the lines for day8.cfg are on the clipboard.");
+        }
+
+        private async Task DeleteWorld(MadeWorld w)
+        {
+            var saves = LocalServer.Saves().Where(s => s.World.Equals(w.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            var ask = saves.Count > 0 ? $"{saves.Count} saved game(s) play in {w.Name}; they cannot be played without it. Delete the world anyway?" : $"Delete {w.Name}? This cannot be undone.";
+            if (!await AskYesNo("Delete world", ask)) return;
+            if (WorldGen.Delete(w.Dir)) { _wgWorld = null; SetStatus("Deleted " + w.Name + "."); }
+            else SetStatus("Not deleted: only worlds in the generator's own folder are deleted here.", warn: true);
+            Navigate("worldgen");
+        }
+
+        private async Task<bool> AskYesNo(string title, string text)
+        {
+            var tcs = new TaskCompletionSource<bool>();
+            var d = new Window { Title = title, Width = 460, SizeToContent = SizeToContent.Height, Background = Bg, WindowStartupLocation = WindowStartupLocation.CenterOwner, CanResize = false };
+            var yes = new Button { Content = "Delete", Background = Accent, Foreground = Brushes.White };
+            var no = new Button { Content = "Keep it" };
+            yes.Click += (_, __) => { tcs.TrySetResult(true); d.Close(); };
+            no.Click += (_, __) => { tcs.TrySetResult(false); d.Close(); };
+            d.Closed += (_, __) => tcs.TrySetResult(false);
+            d.Content = new StackPanel { Margin = new Thickness(20), Spacing = 14, Children = { new TextBlock { Text = text, Foreground = Fg, TextWrapping = TextWrapping.Wrap }, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { no, yes } } } };
+            _ = d.ShowDialog(this);
+            return await tcs.Task;
+        }
+
+        private void Step(string next, Stopwatch sw)
+        {
+            if (_wgStepNow != null) _wgSteps.Add((_wgStepNow, sw.Elapsed));
+            sw.Restart();
+            _wgStepNow = next;
+            if (_view == "worldgen") Navigate("worldgen");
+        }
+
+        /// <summary>
+        /// Makes the world with the game's own server: the chosen seed and size, only the packs that are on. Done as soon as
+        /// the world's files are complete and quiet; then the server stops and its throw-away save is removed.
+        /// </summary>
+        private async Task MakeWorld()
+        {
+            if (_busy) return;
+            _game = await Task.Run(() => _settings.Detect());
+            if (!_game.Ready)
+            {
+                ShowError(new LaunchFailure("you", "7 Days to Die cannot be found yet", string.Join("\n", _game.Problems),
+                    _game.Problems.Concat(new[] { "The world is made by the game's own server, so the game must be installed. Settings shows what the launcher found." }).ToArray()), () => MakeWorld());
+                return;
+            }
+            if (LocalServer.Running() != null) { SetStatus("Your own world's server still runs: stop it on the Singleplayer page first.", warn: true); return; }
+            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => WorldGen.CheckPacks(LocalServer.ResourcesDir()).FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null));
+            var dir = WorldGen.GeneratedDir();
+            var before = WorldGen.Names(dir);
+            _wgSteps.Clear();
+            _wgCancel = new CancellationTokenSource();
+            var ct = _wgCancel.Token;
+            var sw = Stopwatch.StartNew();
+            var all = Stopwatch.StartNew();
+            LocalServerState state = null;
+            SetBusy(true);
+            try
+            {
+                Step("Getting Day8 ready", sw);
+                var (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), null, SelfUpdate.NormalizeChannel(_settings.UpdateChannel));
+                var shadow = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, new string[0], out _));
+                Step("Starting the game's server", sw);
+                state = await Task.Run(() => LocalServer.Start(_game, shadow, o, coreVersion));
+                string world = null;
+                var generating = false;
+                var until = DateTime.UtcNow.AddMinutes(30);
+                while (world == null)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow > until) throw new TimeoutException("The world was not made within 30 minutes.");
+                    await Task.Delay(1000, ct);
+                    var tail = LocalServer.Tail(state.Log, 400);
+                    if (LocalServer.Fatal(tail) is string fatal) throw new Exception(fatal);
+                    if (!generating && (LocalServer.Stage(tail) ?? "").StartsWith("generating")) { generating = true; Step("Making the world (seed " + o.WorldGenSeed + ")", sw); }
+                    var done = WorldGen.NewWorld(dir, before);
+                    // complete and nothing written for 3 seconds: the game has finished it
+                    if (done != null && DateTime.UtcNow - WorldGen.LastWrite(done) > TimeSpan.FromSeconds(3)) world = Path.GetFileName(done);
+                    if (LocalServer.Running() == null) throw new Exception("The server stopped before the world was made. Its log: " + state.Log);
+                }
+                Step("Stopping the server", sw);
+                await LocalServer.StopAsync(state, TimeSpan.FromSeconds(20));
+                if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
+                // The throw-away game the server started in the new world: only that one folder.
+                var save = Path.Combine(LocalServer.UserDataDir(), "Saves", world, o.GameName);
+                try { if (Directory.Exists(save)) Directory.Delete(save, true); } catch { }
+                _wgWorld = world;
+                _wgStepNow = null;
+                _wgSteps.Add(("Stopping the server", sw.Elapsed));
+                SetStatus($"{world} is made, in {all.Elapsed.TotalSeconds:0} s.");
+            }
+            catch (Exception e)
+            {
+                if (state != null && LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
+                _wgStepNow = null;
+                SetStatus(e is OperationCanceledException ? "Stopped: no world was made." : "The world was not made: " + e.Message, warn: !(e is OperationCanceledException));
+            }
+            finally
+            {
+                _wgCancel = null;
+                SetBusy(false);
+                if (_view == "worldgen") Navigate("worldgen");
+            }
+        }
+    }
+}
