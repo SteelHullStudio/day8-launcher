@@ -59,7 +59,7 @@ namespace Day8.Launcher.App
 
         /// <summary>The line under the size: what a size means for the player.</summary>
         private static string SizeHint(int size) => size >= 12288
-            ? "12 km is very big: it takes clearly longer to make and to load, and needs more memory on your PC."
+            ? "12 km is very big: making it takes about 7 GB of free memory and several minutes, and it loads longer."
             : size <= 4096 ? "4 km is small and quick: good for one or two players." : "Bigger worlds take longer to make and to load; 6 km suits one to four players.";
 
         private Control BuildWorldGen()
