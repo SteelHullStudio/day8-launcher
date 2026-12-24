@@ -139,6 +139,7 @@ namespace Day8.Launcher
                 if (File.Exists(ProtonOverride)) { g.ProtonPath = ProtonOverride; g.ProtonName = Path.GetFileName(Path.GetDirectoryName(ProtonOverride)); g.Problems.RemoveAll(p => p.StartsWith("Proton was not found")); }
                 else g.Problems.Add($"The Proton chosen in Settings is not there any more ({ProtonOverride}). Choose another one in Settings, or \"Same as Steam\".");
             }
+            if (!GameInstall.IsWindows && g.GameExe != null && !g.PrefixReady && !g.Problems.Contains(GameInstall.PrefixProblem)) g.Problems.Add(GameInstall.PrefixProblem);
             return g;
         }
     }

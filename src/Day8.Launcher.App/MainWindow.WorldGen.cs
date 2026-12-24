@@ -205,7 +205,7 @@ namespace Day8.Launcher.App
             }
             else if (o.Kind == "number")
             {
-                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? 0), Maximum = (decimal)(o.Max ?? 100), Width = 140 };
+                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? 0), Maximum = (decimal)(o.Max ?? 100), Increment = (o.Max ?? 100) <= 1 ? 0.05m : 1m, Width = 140 };
                 n.ValueChanged += (_, __) => { _wgOptions[o.Id] = (n.Value ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture); changed(); };
                 c = n;
             }
@@ -386,10 +386,18 @@ namespace Day8.Launcher.App
                     _game.Problems.Concat(new[] { "The world is made by the game's own server, so the game must be installed. Settings shows what the launcher found." }).ToArray()), () => MakeWorld());
                 return;
             }
+            if (!_game.PrefixReady) { SetStatus(GameInstall.PrefixProblem, warn: true); return; }
             if (LocalServer.Running() != null) { SetStatus("Your own world's server still runs: stop it on the Singleplayer page first.", warn: true); return; }
             if (GameStarter.AlreadyRunning()) { SetStatus("7 Days to Die is running: close it first, the world is made with the same game files.", warn: true); return; }
             var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
-            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null));
+            // d8-world on: its one day8.cfg line, with the preset of the card and only what was changed under Advanced.
+            var lines = new List<string>();
+            if (_wgPacksOn.Contains("d8-world"))
+            {
+                var preset = WorldGen.Data.Presets.FirstOrDefault(p => p.Id == _wgPreset)?.LuaPreset ?? "vanilla";
+                lines.Add(WorldGen.D8WorldLine(preset, _wgOptions, WorldGen.Data.Options));
+            }
+            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null), lines);
             _wgSteps.Clear();
             _wgCancel = new CancellationTokenSource();
             SetBusy(true);

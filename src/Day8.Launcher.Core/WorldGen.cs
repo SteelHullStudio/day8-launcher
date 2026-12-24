@@ -112,11 +112,80 @@ namespace Day8.Launcher
         private static WorldGenData _data;
 
         /// <summary>The presets, sizes, options and packs (worldgen.json in the launcher).</summary>
-        public static WorldGenData Data => _data ??= Parse(ReadEmbedded());
+        public static WorldGenData Data => _data ??= Load();
 
-        private static string ReadEmbedded()
+        private static WorldGenData Load()
         {
-            using var s = typeof(WorldGen).Assembly.GetManifestResourceStream("worldgen.json");
+            var d = Parse(ReadEmbedded("worldgen.json"));
+            d.Options.AddRange(D8WorldOptions(ReadEmbedded("d8-world-options.json")));
+            return d;
+        }
+
+        /// <summary>
+        /// The options of d8-world (its own list, d8-world-options.json, as the World generator session writes it) as settings of
+        /// the page, shown when d8-world is on. Lists (mountains, towns.allow.*) are not offered on the page yet.
+        /// </summary>
+        public static List<WorldOption> D8WorldOptions(string json)
+        {
+            var list = new List<WorldOption>();
+            using var doc = JsonDocument.Parse(json);
+            foreach (var o in doc.RootElement.EnumerateArray())
+            {
+                var path = o.GetProperty("path").GetString();
+                var kind = o.GetProperty("kind").GetString();
+                if (kind != "number" && kind != "choice" && kind != "yes") continue;
+                string def = null;
+                if (o.TryGetProperty("default", out var dv) && dv.ValueKind == JsonValueKind.Object && dv.TryGetProperty("green-island", out var gi) && gi.ValueKind != JsonValueKind.Null)
+                    def = gi.ValueKind == JsonValueKind.String ? gi.GetString() : gi.GetRawText();
+                var parts = path.Split('.');
+                var w = new WorldOption
+                {
+                    Id = path, Lua = path, Needs = "d8-world", Kind = kind == "yes" ? "switch" : kind, Default = def,
+                    Group = char.ToUpperInvariant(parts[0][0]) + parts[0].Substring(1),
+                    Label = string.Join(" ", parts.Skip(1)).Replace('_', ' ') is string l && l.Length > 0 ? char.ToUpperInvariant(l[0]) + l.Substring(1) : parts[0],
+                    Help = o.TryGetProperty("text", out var t) ? t.GetString() : null,
+                    Advanced = true,
+                };
+                if (o.TryGetProperty("low", out var lo) && lo.ValueKind == JsonValueKind.Number) w.Min = lo.GetDouble();
+                if (o.TryGetProperty("high", out var hi) && hi.ValueKind == JsonValueKind.Number) w.Max = hi.GetDouble();
+                if (o.TryGetProperty("choices", out var ch) && ch.ValueKind == JsonValueKind.Array) w.Choices = ch.EnumerateArray().Select(c => c.ToString()).ToList();
+                list.Add(w);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// The one day8.cfg line d8-world reads: d8-world.Settings "&lt;base64 of {preset, change}&gt;". Only what the player
+        /// changed goes in, nested by its path, typed by its kind; always between double quotes (base64 can hold //).
+        /// </summary>
+        public static string D8WorldLine(string preset, IDictionary<string, string> changed, IEnumerable<WorldOption> options)
+        {
+            var change = new Dictionary<string, object>();
+            foreach (var o in options.Where(o => o.Lua != null && changed.ContainsKey(o.Id)))
+            {
+                var raw = changed[o.Id];
+                object v = o.Kind == "switch" ? raw == "true"
+                         : o.Kind == "number" ? (object)double.Parse(raw, System.Globalization.CultureInfo.InvariantCulture)
+                         : raw;
+                if (v is double dbl && dbl == Math.Floor(dbl)) v = (long)dbl;
+                var node = change;
+                var parts = o.Lua.Split('.');
+                for (int i = 0; i < parts.Length - 1; i++)
+                {
+                    if (!(node.TryGetValue(parts[i], out var next) && next is Dictionary<string, object> nd)) { nd = new Dictionary<string, object>(); node[parts[i]] = nd; }
+                    node = nd;
+                }
+                node[parts[^1]] = v;
+            }
+            var root = new Dictionary<string, object>();
+            if (!string.IsNullOrEmpty(preset)) root["preset"] = preset;
+            if (change.Count > 0) root["change"] = change;
+            return "d8-world.Settings \"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(root))) + "\"";
+        }
+
+        private static string ReadEmbedded(string name)
+        {
+            using var s = typeof(WorldGen).Assembly.GetManifestResourceStream(name);
             using var r = new StreamReader(s);
             return r.ReadToEnd();
         }
@@ -411,8 +480,9 @@ namespace Day8.Launcher
 
         /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as
         /// resources only the packs that are switched on (nothing else of the player's resources).</summary>
-        public static LocalServerOptions MakeOptions(string seed, int size, IEnumerable<string> packs) => new LocalServerOptions
+        public static LocalServerOptions MakeOptions(string seed, int size, IEnumerable<string> packs, IEnumerable<string> resourceLines = null) => new LocalServerOptions
         {
+            ResourceLines = (resourceLines ?? Enumerable.Empty<string>()).ToList(),
             World = "RWG",
             GameName = "worldgen-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"),
             WorldGenSeed = seed,

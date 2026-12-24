@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets/worldgen.json" LogicalName="worldgen.json" />
+    <EmbeddedResource Include="Assets/d8-world-options.json" LogicalName="d8-world-options.json" />
   </ItemGroup>
 </Project>

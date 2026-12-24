@@ -38,6 +38,8 @@ namespace Day8.Launcher
         public int Port;
         /// <summary>Extra game settings by the game's own names (difficulty and the like); they go in day8.cfg as gamepref_ lines.</summary>
         public Dictionary<string, string> Settings = new Dictionary<string, string>();
+        /// <summary>Lines for resources in day8.cfg, such as d8-world.Settings from the world generator.</summary>
+        public List<string> ResourceLines = new List<string>();
     }
 
     /// <summary>The running local server (singleplayer/server.json).</summary>
@@ -309,7 +311,7 @@ namespace Day8.Launcher
         /// day8.cfg of the local server: Day8's own lines, the game settings (<paramref name="gameSettings"/>, as
         /// gamepref_ lines; those of <see cref="ConfigFileOnly"/> stay in the stub) and the resources to ensure.
         /// </summary>
-        public static string Day8Cfg(IEnumerable<string> ensure, IEnumerable<KeyValuePair<string, string>> gameSettings = null)
+        public static string Day8Cfg(IEnumerable<string> ensure, IEnumerable<KeyValuePair<string, string>> gameSettings = null, IEnumerable<string> resourceLines = null)
         {
             var sb = new StringBuilder();
             sb.Append("# Written by the Day8 Launcher before every singleplayer start; changes here are replaced.\n");
@@ -331,6 +333,8 @@ namespace Day8.Launcher
                 foreach (var kv in game) sb.Append("gamepref_").Append(kv.Key).Append(' ').Append(Quote(kv.Value)).Append('\n');
             }
             foreach (var e in ensure ?? Enumerable.Empty<string>()) sb.Append("ensure ").Append(e).Append('\n');
+            // Settings of resources for this start (the world generator's d8-world.Settings); the player's own lines below still win.
+            foreach (var l in resourceLines ?? Enumerable.Empty<string>()) sb.Append(l).Append('\n');
             // The player's own lines come last, so they win; only what makes it a server for one player stays as it is.
             sb.Append("# Your own lines (kept at every start): ").Append(OwnCfgName).Append('\n');
             sb.Append("exec_if_exists ").Append(OwnCfgName).Append('\n');
@@ -495,7 +499,7 @@ namespace Day8.Launcher
             // Day8 keeps a server's settings in day8.cfg: serverconfig.xml is only the stub the start command needs
             var settings = GameSettings(template, o, port, telnet);
             File.WriteAllText(ConfigPath(), ServerConfigXml(settings));
-            File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure, settings));
+            File.WriteAllText(Day8CfgPath(), Day8Cfg(o.Ensure, settings, o.ResourceLines));
             try { if (!File.Exists(OwnCfgPath())) File.WriteAllText(OwnCfgPath(), OwnCfgTemplate); } catch { }   // a place the player finds
             foreach (var old in Directory.GetFiles(LogDir(), "server-*.log").OrderByDescending(f => f).Skip(9)) { try { File.Delete(old); } catch { } }
             var log = Path.Combine(LogDir(), $"server-{DateTime.Now:yyyyMMdd-HHmmss}.log");

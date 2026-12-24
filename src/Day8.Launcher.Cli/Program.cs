@@ -455,6 +455,7 @@ internal static class Program
         var g = LauncherSettings.Load().Detect();
         if (Opt("--prefix") is string prefix) { System.IO.Directory.CreateDirectory(prefix); g.CompatDataPath = System.IO.Path.GetFullPath(prefix); }
         if (g.GameExe == null || (!GameInstall.IsWindows && g.ProtonPath == null)) throw new Exception("the game (and Proton) were not found: " + string.Join("; ", g.Problems));
+        if (!g.PrefixReady) throw new Exception(GameInstall.PrefixProblem + " (prefix " + g.CompatDataPath + ")");
         if (LocalServer.Running() != null) throw new Exception("the own world's server still runs: 'day8-launcher solo stop' first");
         var packs = args.Select((a, i) => (a, i)).Where(x => x.a == "--pack").Select(x => args.ElementAtOrDefault(x.i + 1)).Where(x => x != null).ToList();
         var o = WorldGen.MakeOptions(seed, size, packs);
@@ -522,7 +523,7 @@ internal static class Program
         var serverOnly = args.Contains("--server-only");
         // The server alone needs the game files (and Proton on Linux), not a running Steam.
         foreach (var p in g.Problems.Where(p => !(serverOnly && p.Contains("Steam is not running")))) Console.WriteLine("problem: " + p);
-        var canStart = serverOnly ? g.GameExe != null && (GameInstall.IsWindows || g.ProtonPath != null) : g.Ready;
+        var canStart = serverOnly ? g.GameExe != null && (GameInstall.IsWindows || (g.ProtonPath != null && g.PrefixReady)) : g.Ready;
         if (!canStart && !args.Contains("--dry-run")) throw new Exception("not ready to start " + (serverOnly ? "the server" : "the game") + " (see problems above)");
         var code = CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.ProfileDir(), "Mods"), "the Day8 profile's Mods folder")
             .Concat(CodeModGuard.Check(new string[0], System.IO.Path.Combine(LocalServer.UserDataDir(), "Mods"), "the singleplayer server's Mods folder")).ToList();

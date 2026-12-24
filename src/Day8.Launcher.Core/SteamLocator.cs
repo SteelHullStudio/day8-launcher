@@ -21,7 +21,20 @@ namespace Day8.Launcher
         public string ProtonName;       // Linux only
         public bool SteamRunning;
         public List<string> Problems = new List<string>();
-        public bool Ready => GameExe != null && SteamRunning && (IsWindows || ProtonPath != null);
+        public bool Ready => GameExe != null && SteamRunning && (IsWindows || (ProtonPath != null && PrefixReady));
+
+        /// <summary>
+        /// Linux: Steam has started the game in its Proton prefix at least once. Proton then has Steam's own folders in the
+        /// prefix (steamapps, config). In a prefix that Proton made outside Steam, its steam.exe stops at once with a Wine
+        /// window "Assertion failed ... src-lsteamclient/steamclient_main.c" (seen on 24 December), for the game and for the
+        /// own world's server alike. True on Windows and when there is nothing to check yet.
+        /// </summary>
+        public bool PrefixReady => IsWindows || string.IsNullOrEmpty(CompatDataPath) || PrefixMadeBySteam(CompatDataPath);
+
+        public static bool PrefixMadeBySteam(string compatData) =>
+            Directory.Exists(Path.Combine(compatData, "pfx", "drive_c", "Program Files (x86)", "Steam", "steamapps"));
+
+        public const string PrefixProblem = "7 Days to Die has not been started from Steam on this PC yet. Start it once from Steam (until its main menu), close it, and try again: before that, Proton cannot start it outside Steam.";
         public static bool IsWindows => RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
     }
 
