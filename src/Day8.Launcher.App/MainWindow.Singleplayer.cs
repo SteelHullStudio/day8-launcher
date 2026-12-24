@@ -44,6 +44,10 @@ namespace Day8.Launcher.App
 
         // ---------------------------------------------------------------- the page
 
+        /// <summary>A world started from the game's own menu (Continue, New Game) runs without Day8: said once, under the title.</summary>
+        internal const string MenuWorldsNote =
+            "A world you start from the game's own menu (Continue, New Game) has no Day8 resources or converted mods. The worlds on this page have them all.";
+
         private Control BuildSingleplayer()
         {
             var g = _game ?? new GameInstall();
@@ -53,6 +57,11 @@ namespace Day8.Launcher.App
             {
                 Text = "Your own world on a Day8 server on this PC: your resources and converted mods work exactly as on a server. Saves and settings stay in the Day8 profile, apart from your normal game.",
                 Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
+            });
+            page.Children.Add(new TextBlock
+            {
+                Text = MenuWorldsNote,
+                Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
             });
 
             // The local server that still runs (the game was closed less than half a minute ago, or something went wrong)

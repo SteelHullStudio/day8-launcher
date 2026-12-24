@@ -501,7 +501,7 @@ namespace Day8.Launcher
         public static Day8Server AsServer(LocalServerState s) => new Day8Server
         {
             Id = "local", Name = ServerName, Ip = "127.0.0.1", Port = s.Port, Day8Version = s.Day8Core,
-            ContentUrl = $"http://127.0.0.1:{s.ContentPort}/day8/", World = s.World,
+            ContentUrl = $"http://127.0.0.1:{s.ContentPort}/day8/", World = s.World, LocalRoot = Dir(),
         };
 
         /// <summary>
@@ -509,6 +509,8 @@ namespace Day8.Launcher
         /// have started. <paramref name="stage"/> gets the server log's latest step. False (with a reason) when the server
         /// stopped or the time ran out.
         /// </summary>
+        public const int ReadyChecksPer2s = 4;
+
         public static async Task<(bool ok, string why)> WaitReady(LocalServerState s, TimeSpan timeout, Action<string> stage = null, CancellationToken ct = default)
         {
             var until = DateTime.UtcNow + timeout;
@@ -530,8 +532,9 @@ namespace Day8.Launcher
                 var fatal = Fatal(s.Log);
                 if (fatal != null) return (false, fatal);
                 gone = Running() == null ? gone + 1 : 0;
-                if (gone >= 3) return (false, "the server stopped while starting" + (last != null ? $" (last step: {last})" : ""));
-                await Task.Delay(2000, ct).ConfigureAwait(false);
+                if (gone >= 3 * ReadyChecksPer2s) return (false, "the server stopped while starting" + (last != null ? $" (last step: {last})" : ""));
+                // Asked four times in 2 s: the game starts within half a second of the server being ready (it was 2 s, 1 s lost on average).
+                await Task.Delay(2000 / ReadyChecksPer2s, ct).ConfigureAwait(false);
             }
             return (false, $"the server was not ready after {timeout.TotalMinutes:0} minutes" + (last != null ? $" (last step: {last})" : ""));
         }
