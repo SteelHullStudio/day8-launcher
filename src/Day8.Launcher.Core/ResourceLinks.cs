@@ -14,6 +14,8 @@ namespace Day8.Launcher
 
         /// <summary>The site's directory of resources, after Nexus.</summary>
         public const string Directory = "https://day8.steelhullstudio.nl/resources/";
+        /// <summary>How a resource takes part in the World generator (world_generator in resource.lua).</summary>
+        public const string WorldDocs = "https://day8.steelhullstudio.nl/docs/worlds/#world-generator";
 
         /// <summary>The official pages on Nexus, in the order they are shown.</summary>
         public static readonly IReadOnlyList<(string Name, string What, int Id)> Official = new[]

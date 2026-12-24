@@ -23,6 +23,9 @@ namespace Day8.Launcher
         [JsonPropertyName("needs")] public List<string> Needs { get; set; } = new List<string>();
         /// <summary>The preset's name inside d8-world (presets/*.lua); empty for the game's own generator.</summary>
         [JsonPropertyName("luaPreset")] public string LuaPreset { get; set; }
+        /// <summary>A start a pack adds (world_generator presets): the pack's folder and the Config fields it sets.</summary>
+        [JsonIgnore] public string PackFolder { get; set; }
+        [JsonIgnore] public Dictionary<string, string> PackSet { get; set; }
     }
 
     /// <summary>
@@ -63,6 +66,10 @@ namespace Day8.Launcher
         [JsonPropertyName("kind")] public string Kind { get; set; }
         /// <summary>No card at all until its folder is there.</summary>
         [JsonPropertyName("hiddenUntilFound")] public bool HiddenUntilFound { get; set; }
+        /// <summary>For a version without its own world_generator block: the Config field the launcher sets to true when it is on.</summary>
+        [JsonPropertyName("switch")] public string Switch { get; set; }
+        /// <summary>Packs of one group (railway, island...) do the same job: one of them can be on.</summary>
+        [JsonPropertyName("group")] public string Group { get; set; }
     }
 
     public sealed class WorldGenData
@@ -73,7 +80,7 @@ namespace Day8.Launcher
         [JsonPropertyName("packs")] public List<GenPack> Packs { get; set; } = new List<GenPack>();
     }
 
-    public enum PackState { NotFound, Found, TooOld, NeedsOther }
+    public enum PackState { NotFound, Found, TooOld, NeedsOther, Broken }
 
     /// <summary>What the resources folder says about a pack.</summary>
     public sealed class PackCheck
@@ -84,11 +91,20 @@ namespace Day8.Launcher
         public string Resource, Name, Version, Dir;
         /// <summary>Resources it depends on that are not in the folder.</summary>
         public List<string> Missing = new List<string>();
+        /// <summary>What its resource.lua says (null when it is not there).</summary>
+        public ResourceInfo Info;
+        /// <summary>The Config field set to true when it is on (its own block first, else the launcher's data).</summary>
+        public string Switch => Info?.Switch ?? Pack?.Switch;
+        /// <summary>Its group: two packs of one group cannot both be on.</summary>
+        public string Group => Info?.Kind ?? Pack?.Group;
+        /// <summary>Other packs here of the same group (their shown names).</summary>
+        public List<string> SameGroup = new List<string>();
         public string Line => State switch
         {
             PackState.NotFound => "Not found",
             PackState.Found => "Found" + (Version != null ? ", version " + Version : ""),
             PackState.TooOld => $"Too old: version {Version}, needs {Pack.MinVersion} or newer",
+            PackState.Broken => Info?.Error ?? "resource.lua could not be read",
             _ => "Needs " + string.Join(", ", Missing) + " first",
         };
     }
@@ -238,25 +254,6 @@ namespace Day8.Launcher
 
         // ------------------------------------------------------------------ packs
 
-        /// <summary>name, version and dependencies from a resource.lua (the lines the resource says about itself).</summary>
-        public static (string name, string version, List<string> deps, bool prefabs) ReadResource(string dir)
-        {
-            var lua = Path.Combine(dir, "resource.lua");
-            if (!File.Exists(lua)) return (null, null, new List<string>(), false);
-            var text = File.ReadAllText(lua);
-            string One(string key)
-            {
-                var m = Regex.Match(text, @"^\s*" + key + @"\s*\(?\s*['""]([^'""]*)['""]", RegexOptions.Multiline);
-                return m.Success ? m.Groups[1].Value : null;
-            }
-            var deps = new List<string>();
-            foreach (Match m in Regex.Matches(text, @"^\s*dependenc(?:y|ies)\s*\(?\s*(\{[^}]*\}|['""][^'""]*['""])", RegexOptions.Multiline))
-                foreach (Match q in Regex.Matches(m.Groups[1].Value, @"['""]([^'""]+)['""]")) deps.Add(q.Groups[1].Value);
-            var prefabs = Directory.Exists(Path.Combine(dir, "Prefabs")) || Directory.Exists(Path.Combine(dir, "prefabs"))
-                          || Regex.IsMatch(text, @"^\s*(world_)?prefabs\b", RegexOptions.Multiline);
-            return (One("name"), One("version"), deps.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), prefabs);
-        }
-
         /// <summary>Compares dotted versions: 0.10.0 is newer than 0.9.2.</summary>
         public static int CompareVersions(string a, string b)
         {
@@ -270,35 +267,110 @@ namespace Day8.Launcher
             return 0;
         }
 
-        /// <summary>Every pack against the resources folder: found or not, version, what it needs first.</summary>
+        /// <summary>Every resource folder in the resources folder (also inside [group] folders, as the core finds them).</summary>
+        public static List<ResourceInfo> ReadResources(string resourcesDir)
+        {
+            var list = new List<ResourceInfo>();
+            void Scan(string dir, int depth)
+            {
+                foreach (var d in Directory.GetDirectories(dir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    var n = Path.GetFileName(d);
+                    if (n.StartsWith(".")) continue;
+                    if (n.StartsWith("[") && n.EndsWith("]")) { if (depth < 3) Scan(d, depth + 1); continue; }
+                    if (File.Exists(Path.Combine(d, "resource.lua")) && !list.Any(x => x.Folder.Equals(n, StringComparison.OrdinalIgnoreCase)))
+                        list.Add(PackManifest.Read(d));
+                    if (list.Count >= 400) return;
+                }
+            }
+            try { if (Directory.Exists(resourcesDir)) Scan(resourcesDir, 0); } catch { }
+            return list;
+        }
+
+        /// <summary>
+        /// The packs for the page: the launcher's suggestions (found or not), then every other resource in the folder that
+        /// helps make a world (world scripts, prefabs or a world_generator block), each with its own name, text and settings.
+        /// </summary>
         public static List<PackCheck> CheckPacks(string resourcesDir, WorldGenData data = null)
         {
             data ??= Data;
-            var found = new List<(string folder, string dir, string name, string version, List<string> deps, bool prefabs)>();
-            if (Directory.Exists(resourcesDir))
-                foreach (var d in Directory.GetDirectories(resourcesDir).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                {
-                    var (name, version, deps, prefabs) = ReadResource(d);
-                    if (File.Exists(Path.Combine(d, "resource.lua"))) found.Add((Path.GetFileName(d), d, name ?? Path.GetFileName(d), version, deps, prefabs));
-                }
-            var names = new HashSet<string>(found.Select(f => f.folder).Concat(found.Select(f => f.name)), StringComparer.OrdinalIgnoreCase);
+            var found = ReadResources(resourcesDir);
+            var names = new HashSet<string>(found.Select(f => f.Folder).Concat(found.Select(f => f.Name)), StringComparer.OrdinalIgnoreCase);
             var list = new List<PackCheck>();
-            foreach (var p in data.Packs)
+            var used = new HashSet<ResourceInfo>();
+            PackCheck Make(GenPack p, ResourceInfo hit)
             {
-                var hit = p.Kind == "prefabs"
-                    ? found.FirstOrDefault(f => f.prefabs && !data.Packs.Any(o => o.Kind != "prefabs" && (o.Id.Equals(f.folder, StringComparison.OrdinalIgnoreCase) || o.Id.Equals(f.name, StringComparison.OrdinalIgnoreCase))))
-                    : found.FirstOrDefault(f => f.folder.Equals(p.Id, StringComparison.OrdinalIgnoreCase) || f.name.Equals(p.Id, StringComparison.OrdinalIgnoreCase));
-                var c = new PackCheck { Pack = p, Name = p.Name };
-                if (hit.dir == null) { c.State = PackState.NotFound; if (!p.HiddenUntilFound) list.Add(c); continue; }
-                c.Resource = hit.folder; c.Dir = hit.dir; c.Version = hit.version;
-                if (p.HiddenUntilFound || string.IsNullOrEmpty(c.Name)) c.Name = hit.name;
-                c.Missing = hit.deps.Where(x => !names.Contains(x)).ToList();
-                c.State = c.Missing.Count > 0 ? PackState.NeedsOther
-                        : p.MinVersion != null && (hit.version == null || CompareVersions(hit.version, p.MinVersion) < 0) ? PackState.TooOld
+                var c = new PackCheck { Pack = p, Name = p.Name, Info = hit };
+                if (hit == null) { c.State = PackState.NotFound; return c; }
+                used.Add(hit);
+                c.Resource = hit.Folder; c.Dir = hit.Dir; c.Version = hit.Version;
+                c.Name = hit.Title ?? (string.IsNullOrEmpty(p.Name) || p.HiddenUntilFound ? hit.Name : p.Name);
+                c.Missing = hit.Dependencies.Where(x => !names.Contains(x)).ToList();
+                c.State = hit.Error != null ? PackState.Broken
+                        : c.Missing.Count > 0 ? PackState.NeedsOther
+                        : p.MinVersion != null && (hit.Version == null || CompareVersions(hit.Version, p.MinVersion) < 0) ? PackState.TooOld
                         : PackState.Found;
-                list.Add(c);
+                return c;
             }
+            foreach (var p in data.Packs.Where(p => p.Kind != "prefabs"))
+            {
+                var hit = found.FirstOrDefault(f => f.Folder.Equals(p.Id, StringComparison.OrdinalIgnoreCase));
+                var c = Make(p, hit);
+                if (hit != null || !p.HiddenUntilFound) list.Add(c);
+            }
+            var prefabText = data.Packs.FirstOrDefault(p => p.Kind == "prefabs")?.What;
+            foreach (var f in found.Where(f => !used.Contains(f) && (f.TakesPart || (f.Error != null && f.Folder.Length > 0 && LooksLikeWorldPack(f)))))
+            {
+                var p = new GenPack
+                {
+                    Id = f.Folder, Name = f.Title ?? f.Name,
+                    What = f.About ?? f.Description ?? (f.Prefabs && !f.WorldScripts ? prefabText : "Takes part in making the world (it has world scripts)."),
+                };
+                list.Add(Make(p, f));
+            }
+            foreach (var c in list.Where(c => c.Group != null && c.State != PackState.NotFound))
+                c.SameGroup = list.Where(o => o != c && o.State != PackState.NotFound && string.Equals(o.Group, c.Group, StringComparison.OrdinalIgnoreCase)).Select(o => o.Name).ToList();
             return list;
+        }
+
+        /// <summary>A resource.lua that could not be read: shown with its message only if it has world_generator in its text.</summary>
+        private static bool LooksLikeWorldPack(ResourceInfo f)
+        {
+            try { var t = File.ReadAllText(Path.Combine(f.Dir, "resource.lua")); return t.Contains("world_generator") || t.Contains("world_scripts"); }
+            catch { return false; }
+        }
+
+        /// <summary>The presets packs that are found add on top of the launcher's own.</summary>
+        public static List<WorldPreset> PackPresets(IEnumerable<PackCheck> packs) =>
+            packs.Where(c => c.State == PackState.Found && c.Info != null)
+                 .SelectMany(c => c.Info.Presets.Select(p => new WorldPreset
+                 {
+                     Id = c.Resource + ":" + p.Id, Name = p.Name, What = p.About ?? ("A start from " + c.Name + "."),
+                     Needs = new List<string> { c.Pack.Id }, PackFolder = c.Resource, PackSet = p.Set,
+                 })).ToList();
+
+        /// <summary>
+        /// The day8.cfg lines of the packs that are on (other than d8-world's own Settings line): each pack's switch, its preset
+        /// when that start is chosen, and the settings that were changed. <paramref name="values"/> holds "folder/Field.Path".
+        /// </summary>
+        public static List<string> PackLines(IEnumerable<PackCheck> on, IReadOnlyDictionary<string, string> values, WorldPreset preset = null)
+        {
+            var lines = new List<string>();
+            foreach (var c in on.Where(c => c.State == PackState.Found && c.Resource != null))
+            {
+                var info = c.Info ?? new ResourceInfo { Folder = c.Resource };
+                if (info.Switch == null && c.Pack.Switch != null && PackManifest.ValidPath(c.Pack.Switch))
+                    info = new ResourceInfo { Folder = info.Folder, Switch = c.Pack.Switch, Options = info.Options, Presets = info.Presets };
+                var mine = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (values != null)
+                    foreach (var kv in values)
+                        if (kv.Key.StartsWith(c.Resource + "/", StringComparison.Ordinal)) mine[kv.Key.Substring(c.Resource.Length + 1)] = kv.Value;
+                PackPreset pp = null;
+                if (preset?.PackFolder != null && preset.PackFolder.Equals(c.Resource, StringComparison.OrdinalIgnoreCase))
+                    pp = new PackPreset { Id = preset.Id, Set = preset.PackSet ?? new Dictionary<string, string>() };
+                lines.AddRange(PackManifest.CfgLines(info, mine, pp));
+            }
+            return lines;
         }
 
         // ------------------------------------------------------------------ made worlds

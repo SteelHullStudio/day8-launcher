@@ -44,16 +44,23 @@ namespace Day8.Launcher.App
 
         private void ApplySettings(Dictionary<string, string> d)
         {
-            if (d.TryGetValue("preset", out var p) && WorldGen.Data.Presets.Any(x => x.Id == p)) _wgPreset = p;
+            if (d.TryGetValue("preset", out var p) && (WorldGen.Data.Presets.Any(x => x.Id == p) || p.Contains(':'))) _wgPreset = p;
             if (d.TryGetValue("seed", out var s) && WorldGen.ValidSeed(s)) _wgSeed = s;
             if (d.TryGetValue("size", out var z) && int.TryParse(z, out var n) && WorldGen.Data.Sizes.Contains(n)) _wgSize = n;
             _wgPacksOn.Clear();
             if (d.TryGetValue("packs", out var packs)) foreach (var x in packs.Split(',', StringSplitOptions.RemoveEmptyEntries)) _wgPacksOn.Add(x);
             _wgOptions.Clear();
             foreach (var o in WorldGen.Data.Options) if (d.TryGetValue(o.Id, out var v)) _wgOptions[o.Id] = v;
+            // a pack's own settings: "folder/Field.Path"; checked against the pack when the world is made
+            foreach (var kv in d) if (kv.Key.Contains('/') && PackManifest.ValidPath(kv.Key.Substring(kv.Key.IndexOf('/') + 1))) _wgOptions[kv.Key] = kv.Value;
         }
 
         private static string SizeText(int size) => $"{size / 1024} km ({size})";
+
+        /// <summary>The line under the size: what a size means for the player.</summary>
+        private static string SizeHint(int size) => size >= 12288
+            ? "12 km is very big: it takes clearly longer to make and to load, and needs more memory on your PC."
+            : size <= 4096 ? "4 km is small and quick: good for one or two players." : "Bigger worlds take longer to make and to load; 6 km suits one to four players.";
 
         private Control BuildWorldGen()
         {
@@ -62,6 +69,8 @@ namespace Day8.Launcher.App
             var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
             // A pack that is not there (any more) cannot stay on.
             _wgPacksOn.RemoveWhere(id => !packs.Any(c => c.Pack.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found));
+            var allPresets = data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
+            if (!allPresets.Any(x => x.Id == _wgPreset)) _wgPreset = "classic";
             var made = WorldGen.Made();
             if (_wgWorld != null && !made.Any(w => w.Name == _wgWorld)) _wgWorld = null;
             _wgWorld ??= made.FirstOrDefault()?.Name;
@@ -73,7 +82,7 @@ namespace Day8.Launcher.App
             // 1. Start from
             left.Children.Add(Heading2("Start from"));
             var presets = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (var p in data.Presets)
+            foreach (var p in allPresets)
             {
                 var missing = p.Needs.Where(n => !packs.Any(c => c.Pack.Id.Equals(n, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)).ToList();
                 var on = _wgPreset == p.Id;
@@ -81,7 +90,7 @@ namespace Day8.Launcher.App
                 body.Children.Add(PresetPicture(p.Id) is Bitmap pic
                     ? new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) }
                     : new Border { Height = 110, Background = Brush.Parse("#0d0a08"), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 0, 4),
-                                   Child = new TextBlock { Text = "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
+                                   Child = new TextBlock { Text = p.PackFolder != null ? "A start from the pack in " + p.PackFolder : "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
                 body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
@@ -95,7 +104,7 @@ namespace Day8.Launcher.App
                 b.Click += (_, __) =>
                 {
                     _wgPreset = id;
-                    foreach (var n in data.Presets.First(x => x.Id == id).Needs) _wgPacksOn.Add(n);
+                    foreach (var n in allPresets.First(x => x.Id == id).Needs) SwitchPack(packs, n, true);
                     Navigate("worldgen");
                 };
                 presets.Children.Add(b);
@@ -113,14 +122,16 @@ namespace Day8.Launcher.App
             var size = new ComboBox { MinWidth = 150 };
             foreach (var z in data.Sizes) size.Items.Add(SizeText(z));
             size.SelectedIndex = Math.Max(0, data.Sizes.IndexOf(_wgSize));
-            size.SelectionChanged += (_, __) => { if (size.SelectedIndex >= 0) { _wgSize = data.Sizes[size.SelectedIndex]; ShowCode(); } };
+            var sizeHint = new TextBlock { Text = SizeHint(_wgSize), Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+            size.SelectionChanged += (_, __) => { if (size.SelectedIndex >= 0) { _wgSize = data.Sizes[size.SelectedIndex]; sizeHint.Text = SizeHint(_wgSize); sizeHint.Foreground = _wgSize >= 12288 ? Warn : Muted; ShowCode(); } };
+            if (_wgSize >= 12288) sizeHint.Foreground = Warn;
             Control Field(string label, Control c) => new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 14, 6), Children = { new TextBlock { Text = label, Foreground = Muted, FontSize = 12 }, c } };
             left.Children.Add(new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
                 Children = { Field("Seed", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { seed, dice } }), Field("Size", size) },
             });
-            left.Children.Add(new TextBlock { Text = "Bigger worlds take longer to make and to load; 6 km suits one to four players.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            left.Children.Add(sizeHint);
 
             // Make world
             var make = new Button { Content = "Make world", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 16, Padding = new Thickness(22, 10), IsEnabled = !_busy, Tag = "play" };
@@ -174,13 +185,17 @@ namespace Day8.Launcher.App
                 Text = "Off unless you switch them on. The launcher never downloads them: get one, unzip it, put its folder (the one with resource.lua) in your resources folder and press Check again.",
                 Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap,
             });
+            var docs = new Button { Content = "How to add your own", FontSize = 11, Padding = new Thickness(8, 2), VerticalAlignment = VerticalAlignment.Center };
+            docs.Click += (_, __) => OpenUrl(ResourceLinks.WorldDocs);
+            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = {
+                new TextBlock { Text = "Every resource here that helps make a world shows up by itself. Yours too: give its resource.lua a world_generator block.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 400, VerticalAlignment = VerticalAlignment.Center }, docs } });
             var resPath = LocalServer.ResourcesDir();
             var copyPath = new Button { Content = "Copy", FontSize = 11, Padding = new Thickness(8, 2) };
             copyPath.Click += async (_, __) => { try { if (Clipboard != null) await Clipboard.SetTextAsync(resPath); SetStatus("Resources folder copied: " + resPath); } catch { } };
             var pathText = new TextBlock { Text = ShortPath(resPath), Foreground = Fg, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 420 };
             ToolTip.SetTip(pathText, resPath);
             left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "Resources folder:", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }, pathText, copyPath } });
-            foreach (var c in packs) left.Children.Add(PackCard(c, ShowCode));
+            foreach (var c in packs) left.Children.Add(PackCard(c, packs, ShowCode));
             var check = new Button { Content = "Check again" };
             check.Click += (_, __) => { Navigate("worldgen"); SetStatus("Resources folder read again."); };
             var openRes = new Button { Content = "Open the resources folder" };
@@ -209,9 +224,15 @@ namespace Day8.Launcher.App
             }
             else if (o.Kind == "number")
             {
-                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? 0), Maximum = (decimal)(o.Max ?? 100), Increment = (o.Max ?? 100) <= 1 ? 0.05m : 1m, Width = 140 };
+                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? Math.Min(0, (double)d)), Maximum = (decimal)(o.Max ?? Math.Max(100, Math.Abs((double)d) * 10)), Increment = (o.Max ?? 100) <= 1 ? 0.05m : 1m, Width = 140 };
                 n.ValueChanged += (_, __) => { _wgOptions[o.Id] = (n.Value ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture); changed(); };
                 c = n;
+            }
+            else if (o.Kind == "text")
+            {
+                var t = new TextBox { Text = value ?? "", Width = 180, MaxLength = 100 };
+                t.TextChanged += (_, __) => { var x = (t.Text ?? "").Replace("\"", ""); _wgOptions[o.Id] = x; changed(); };
+                c = t;
             }
             else
             {
@@ -225,16 +246,51 @@ namespace Day8.Launcher.App
             return c;
         }
 
-        private Control PackCard(PackCheck c, Action changed)
+        /// <summary>Switches a pack on or off; on switches the others of its group off (one railway at a time).</summary>
+        private void SwitchPack(List<PackCheck> packs, string id, bool on)
+        {
+            if (!on) { _wgPacksOn.Remove(id); return; }
+            var c = packs.FirstOrDefault(x => x.Pack.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+            if (c?.Group != null)
+                foreach (var o in packs.Where(o => o != c && string.Equals(o.Group, c.Group, StringComparison.OrdinalIgnoreCase))) _wgPacksOn.Remove(o.Pack.Id);
+            _wgPacksOn.Add(id);
+        }
+
+        private Control PackCard(PackCheck c, List<PackCheck> packs, Action changed)
         {
             var p = c.Pack;
             var ok = c.State == PackState.Found;
             var sw = new ToggleSwitch { IsChecked = ok && _wgPacksOn.Contains(p.Id), IsEnabled = ok, OnContent = "On", OffContent = "Off", VerticalAlignment = VerticalAlignment.Top };
-            sw.IsCheckedChanged += (_, __) => { if (sw.IsChecked == true) _wgPacksOn.Add(p.Id); else _wgPacksOn.Remove(p.Id); changed(); };
             var text = new StackPanel { Spacing = 3 };
             text.Children.Add(new TextBlock { Text = c.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
-            text.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-            text.Children.Add(new TextBlock { Text = c.Line, FontSize = 12, Foreground = ok ? Good : c.State == PackState.NotFound ? Muted : Warn });
+            if (c.Info != null && c.Resource != null && !c.Name.Equals(c.Resource, StringComparison.OrdinalIgnoreCase))
+                text.Children.Add(new TextBlock { Text = "Folder: " + c.Resource, Foreground = Muted, FontSize = 11 });
+            if (!string.IsNullOrEmpty(p.What)) text.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = c.Line, FontSize = 12, Foreground = ok ? Good : c.State == PackState.NotFound ? Muted : Warn, TextWrapping = TextWrapping.Wrap });
+            if (ok && c.SameGroup.Count > 0)
+                text.Children.Add(new TextBlock { Text = $"Does the same job as {string.Join(", ", c.SameGroup)}: one of them can be on.", FontSize = 12, Foreground = Warn, TextWrapping = TextWrapping.Wrap });
+            if (ok && c.Switch == null && c.Info != null && c.Info.WorldScripts && !p.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase))
+                text.Children.Add(new TextBlock { Text = "It has no switch for the launcher: when it is on, it decides itself what it adds.", FontSize = 11, Foreground = Muted, TextWrapping = TextWrapping.Wrap });
+            if (c.Info != null) foreach (var n in c.Info.Notes.Take(3)) text.Children.Add(new TextBlock { Text = "resource.lua: " + n, FontSize = 11, Foreground = Warn, TextWrapping = TextWrapping.Wrap });
+
+            // its own settings, shown when it is on
+            var settings = new WrapPanel { Orientation = Orientation.Horizontal, IsVisible = sw.IsChecked == true };
+            if (ok && c.Info != null)
+                foreach (var po in c.Info.Options)
+                {
+                    var wo = new WorldOption { Id = c.Resource + "/" + po.Set, Label = po.Label, Kind = po.Kind, Default = po.Default, Min = po.Min, Max = po.Max, Choices = po.Choices, Help = po.Help };
+                    settings.Children.Add(new StackPanel { Spacing = 4, Margin = new Thickness(0, 4, 14, 4), Children = { new TextBlock { Text = po.Label, Foreground = Muted, FontSize = 12 }, OptionControl(wo, changed) } });
+                }
+            sw.IsCheckedChanged += (_, __) =>
+            {
+                var on = sw.IsChecked == true;
+                var before = _wgPacksOn.ToList();
+                SwitchPack(packs, p.Id, on);
+                changed();
+                if (on && before.Any(x => !_wgPacksOn.Contains(x))) Navigate("worldgen"); else settings.IsVisible = on;
+            };
+            if (settings.Children.Count > 0) text.Children.Add(settings);
+
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
             if (p.Nexus is int id)
             {
@@ -242,7 +298,7 @@ namespace Day8.Launcher.App
                 get.Click += (_, __) => OpenUrl(ResourceLinks.Nexus(id));
                 buttons.Children.Add(get);
             }
-            else if (!ok) buttons.Children.Add(new TextBlock { Text = "Not public yet", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            else if (!ok && c.Info == null) buttons.Children.Add(new TextBlock { Text = "Not public yet", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             var open = new Button { Content = "Open the folder" };
             var dir = c.Dir ?? LocalServer.ResourcesDir();
             open.Click += (_, __) => { Directory.CreateDirectory(dir); OpenFolder(dir); };
@@ -460,6 +516,9 @@ namespace Day8.Launcher.App
                 var preset = WorldGen.Data.Presets.FirstOrDefault(p => p.Id == _wgPreset)?.LuaPreset ?? "vanilla";
                 lines.Add(WorldGen.D8WorldLine(preset, _wgOptions, WorldGen.Data.Options));
             }
+            // every other pack that is on: its switch, the start it adds when that one is chosen, and its changed settings
+            var allPresets = WorldGen.Data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
+            lines.AddRange(WorldGen.PackLines(packs.Where(c => _wgPacksOn.Contains(c.Pack.Id) && !c.Pack.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase)), _wgOptions, allPresets.FirstOrDefault(p => p.Id == _wgPreset)));
             var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null), lines);
             _wgSteps.Clear();
             _wgCancel = new CancellationTokenSource();
