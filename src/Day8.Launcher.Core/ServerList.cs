@@ -52,6 +52,8 @@ namespace Day8.Launcher
             return a;
         }
         [JsonPropertyName("contentUrl")] public string ContentUrl { get; set; }
+        /// <summary>The own world's folder on this PC (never from the list): its files are taken from there (LocalFiles).</summary>
+        [JsonIgnore] public string LocalRoot { get; set; }
         [JsonPropertyName("contentHash")] public string ContentHash { get; set; }
         [JsonPropertyName("contentSize")] public long ContentSize { get; set; }
         [JsonPropertyName("resources")] public List<string> Resources { get; set; } = new List<string>();

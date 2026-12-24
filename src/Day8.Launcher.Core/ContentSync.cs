@@ -91,6 +91,9 @@ namespace Day8.Launcher
         public List<string> ModDirs = new List<string>();        // linked into the Day8 profile's Mods
         public List<string> ResourceDirs = new List<string>();   // client files of Day8 resources (for Day8Core client mode)
         public long TotalBytes, DownloadedBytes;
+        // The own world: files taken from this PC instead of downloaded (LocalFiles), and how.
+        public long LocalBytes;
+        public int LocalLinked, LocalCopied;
         public int Packs;
         /// <summary>The server's world that came with the files (the game finds it in Mods/Day8World/Worlds and does not download it), or null.</summary>
         public string World;
@@ -333,6 +336,9 @@ namespace Day8.Launcher
                 var c = CachePath(f.Sha256.ToLowerInvariant());
                 if (File.Exists(c) && new FileInfo(c).Length == f.Size) result.DemandCached++;
             }
+            // A cache file linked to an own world's file that was changed since goes first (LocalFiles): it is fetched anew.
+            var dropped = LocalFiles.DropChanged(manifest.Packs.SelectMany(p => p.Files).Select(f => f.Sha256), CachePath);
+            if (dropped > 0) LauncherLog.Write($"cache: {dropped} file(s) linked to an own world changed there since; they are fetched again");
             var prog = new SyncProgress { TotalBytes = unique.Sum(f => f.Size), TotalFiles = unique.Count };
             var missing = new ConcurrentQueue<ContentFileInfo>();
             foreach (var f in unique)
@@ -340,6 +346,31 @@ namespace Day8.Launcher
                 var c = CachePath(f.Sha256.ToLowerInvariant());
                 if (File.Exists(c) && new FileInfo(c).Length == f.Size) { prog.DoneBytes += f.Size; prog.DoneFiles++; }
                 else missing.Enqueue(f);
+            }
+            // The own world (same PC): what its server lists is taken from where it is, a link or a copy, each by its SHA-256.
+            if (!missing.IsEmpty && !string.IsNullOrEmpty(server.LocalRoot))
+            {
+                var map = LocalFiles.Read(server.LocalRoot);
+                if (map.Count > 0)
+                {
+                    var sw = Stopwatch.StartNew();
+                    var rest = new ConcurrentQueue<ContentFileInfo>();
+                    Parallel.ForEach(missing.ToList(), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, f =>
+                    {
+                        var sha = f.Sha256.ToLowerInvariant();
+                        var how = map.TryGetValue(sha, out var src) ? LocalFiles.Take(src, f.Size, sha, CachePath(sha), LocalFiles.Linkable(server.LocalRoot, src, f.Size)) : LocalFiles.Taken.No;
+                        if (how == LocalFiles.Taken.No) { rest.Enqueue(f); return; }
+                        lock (result)
+                        {
+                            if (how == LocalFiles.Taken.Linked) result.LocalLinked++; else result.LocalCopied++;
+                            result.LocalBytes += f.Size;
+                            prog.DoneBytes += f.Size; prog.DoneFiles++;
+                        }
+                    });
+                    missing = rest;
+                    LauncherLog.Write($"own world: {result.LocalLinked + result.LocalCopied} file(s), {FormatSize(result.LocalBytes)} taken from this PC " +
+                                      $"({result.LocalLinked} linked, {result.LocalCopied} copied, each checked by its SHA-256) in {sw.ElapsedMilliseconds} ms; {rest.Count} to download");
+                }
             }
             prog.DownloadBytes = missing.Sum(f => f.Size);
             // The server's world (Day8Core 0.7.209+): a mod pack with Worlds/<name>/, which the game finds instead of downloading it.
@@ -426,7 +457,8 @@ namespace Day8.Launcher
             }
             File.WriteAllBytes(Path.Combine(serverDir, "manifest.json"), raw);
             // The join's files are in use: the cache cleanup removes the least recently used files first.
-            foreach (var sha in result.JoinShas) MarkUsed(CachePath(sha));
+            // Not on a link to an own world's file: that time is the server's file's own.
+            foreach (var sha in result.JoinShas) if (!LocalFiles.IsLinked(sha)) MarkUsed(CachePath(sha));
             result.CacheDir = CacheDir();
             result.ContentUrl = baseUrl;
             result.TotalBytes = prog.TotalBytes;
