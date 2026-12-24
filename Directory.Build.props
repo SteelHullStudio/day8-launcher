@@ -1,7 +1,7 @@
 <Project>
   <!-- One version for the whole launcher (window app, CLI, core). The self-updater compares against it. -->
   <PropertyGroup>
-    <Version>0.6.30</Version>
+    <Version>0.6.31</Version>
     <!-- Shown in Windows file properties and Task Manager -->
     <Company>Steel Hull Studio</Company>
     <Product>Day8 Launcher</Product>

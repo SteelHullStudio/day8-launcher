@@ -304,7 +304,7 @@ namespace Day8.Launcher
         // ------------------------------------------------------------------ made worlds
 
         /// <summary>The files the game writes for a world; with all of them there (and quiet for a moment) the world is made.</summary>
-        public static readonly string[] WorldFiles = { "map_info.xml", "dtm.raw", "biomes.png", "prefabs.xml", "spawnpoints.xml" };
+        public static readonly string[] WorldFiles = { "map_info.xml", "dtm.raw", "biomes.png", "radiation.png", "splat3.png", "splat4.png", "prefabs.xml", "spawnpoints.xml" };
 
         public static bool Complete(string dir) => WorldFiles.All(f => File.Exists(Path.Combine(dir, f)));
 
@@ -378,6 +378,16 @@ namespace Day8.Launcher
             return true;
         }
 
+        /// <summary>
+        /// The made world with this seed and size, or null. The game gives a world its name from seed and size alone, so it
+        /// would open that one again, also when other packs or settings are on now.
+        /// </summary>
+        public static MadeWorld AlreadyMade(IEnumerable<MadeWorld> made, string seed, string size) =>
+            made.FirstOrDefault(w => w.Seed == seed && w.Size.ToString() == size);
+
+        private static string AlreadyText(string name) =>
+            (name == null ? "a world with the same name is there already" : $"{name} has the same seed and size") + "; the game would open that one again. Use another seed or size, or delete that world first.";
+
         /// <summary>One step of making a world, and how long it took.</summary>
         public sealed class MakeStep { public string Name; public TimeSpan Took; }
 
@@ -394,6 +404,8 @@ namespace Day8.Launcher
         {
             var r = new MakeResult();
             var dir = GeneratedDir();
+            if (AlreadyMade(Made(dir), o.WorldGenSeed, o.WorldGenSize) is MadeWorld there)
+                return new MakeResult { Error = AlreadyText(there.Name) };
             var before = Names(dir);
             var all = System.Diagnostics.Stopwatch.StartNew();
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -424,6 +436,8 @@ namespace Day8.Launcher
                     done ??= NewWorld(dir, before);
                     if (done != null && now != "Writing the files") Next("Writing the files");
                     if (done != null && DateTime.UtcNow - LastWrite(done) > Quiet) break;
+                    // The game names a world after its seed and size. Up without a new folder: it opened one that was there already.
+                    if (done == null && tail.Any(l => l.Contains("StartGame done"))) throw new Exception(AlreadyText(null));
                     if (LocalServer.Running() == null && done == null) throw new Exception("the server stopped before the world was made");
                 }
                 r.World = Path.GetFileName(done);

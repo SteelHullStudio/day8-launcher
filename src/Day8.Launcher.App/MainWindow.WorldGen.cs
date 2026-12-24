@@ -122,6 +122,15 @@ namespace Day8.Launcher.App
             });
             left.Children.Add(new TextBlock { Text = "Bigger worlds take longer to make and to load; 6 km suits one to four players.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
 
+            // Make world
+            var make = new Button { Content = "Make world", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 16, Padding = new Thickness(22, 10), IsEnabled = !_busy, Tag = "play" };
+            make.Click += async (_, __) => await MakeWorld();
+            _playButtons.Add(make);
+            var cancel = new Button { Content = "Cancel", IsVisible = _wgCancel != null };
+            cancel.Click += (_, __) => _wgCancel?.Cancel();
+            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 10, 0, 0), Children = { make, cancel } });
+            left.Children.Add(new TextBlock { Text = "The game makes the world on its own server on this PC, without starting the game; the server stops as soon as the world is there.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+
             // Settings code: copy to share, paste to take over
             var copy = new Button { Content = "Copy" };
             copy.Click += async (_, __) => { try { if (Clipboard != null) await Clipboard.SetTextAsync(code.Text); SetStatus("Settings code copied."); } catch { } };
@@ -178,14 +187,6 @@ namespace Day8.Launcher.App
             openRes.Click += (_, __) => { Directory.CreateDirectory(LocalServer.ResourcesDir()); OpenFolder(LocalServer.ResourcesDir()); };
             left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { check, openRes } });
 
-            // Make world
-            var make = new Button { Content = "Make world", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 16, Padding = new Thickness(22, 10), IsEnabled = !_busy, Tag = "play" };
-            make.Click += async (_, __) => await MakeWorld();
-            _playButtons.Add(make);
-            var cancel = new Button { Content = "Cancel", IsVisible = _wgCancel != null };
-            cancel.Click += (_, __) => _wgCancel?.Cancel();
-            left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 10, 0, 0), Children = { make, cancel } });
-            left.Children.Add(new TextBlock { Text = "The game makes the world on its own server on this PC, without starting the game; the server stops as soon as the world is there.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
             ShowCode();
 
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };

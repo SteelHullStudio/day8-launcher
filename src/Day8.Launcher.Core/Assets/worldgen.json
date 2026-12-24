@@ -7,7 +7,7 @@
   "options": [],
   "packs": [
     { "id": "d8-world", "name": "d8-world", "what": "Shapes the world it makes: an island, the biomes, the coast and how far you can go.", "minVersion": "0.1.0" },
-    { "id": "d8-rails", "name": "d8-rails", "what": "Lays a railway through the world, with towns along the line." },
+    { "id": "d8-rails", "name": "d8-rails", "what": "Lays a railway through the world, with towns along the line. This comes with d8-rails 0.2.0; older versions only have the track you build yourself.", "minVersion": "0.2.0" },
     { "id": "prefab-pack", "kind": "prefabs", "what": "More places to find: buildings and points of interest for towns and the wilderness.", "hiddenUntilFound": true }
   ]
 }
