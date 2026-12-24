@@ -37,7 +37,7 @@ namespace Day8.Launcher.App
         private Day8Server _selected;
         private bool _busy;
 
-        private readonly TextBlock _setupStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontSize = 13 };
+        private readonly TextBlock _setupStatus = new TextBlock { VerticalAlignment = VerticalAlignment.Center, FontSize = 13, MaxWidth = 340, TextTrimming = TextTrimming.CharacterEllipsis };
         private readonly Button _updateButton = new Button { IsVisible = false };
         private bool _updateChecked;
         private readonly TextBox _search = new TextBox { Watermark = "Search servers, tags, language…", Width = 280 };
@@ -152,7 +152,7 @@ namespace Day8.Launcher.App
             refresh.Click += async (_, __) => await Refresh();
 
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 0, 0) };
-            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("settings", "Settings") })
+            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("settings", "Settings") })
             {
                 var b = new Button { Content = label, Tag = key, FontFamily = Heading, FontSize = 16, FontWeight = FontWeight.SemiBold, Background = Brushes.Transparent, Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(0), BorderThickness = new Thickness(0, 0, 0, 2) };
                 b.Click += (_, __) => Navigate(key);
@@ -611,6 +611,7 @@ namespace Day8.Launcher.App
             if (view == "settings") { _settingsView = BuildSettings(); _main.Content = _settingsView; }
             else if (view == "servers") _main.Content = _browserView;
             else if (view == "solo") _main.Content = BuildSingleplayer();
+            else if (view == "worldgen") _main.Content = BuildWorldGen();
             else { BuildHome(); _main.Content = _homeView; }
             foreach (var b in _navButtons)
             {
@@ -1008,7 +1009,7 @@ namespace Day8.Launcher.App
             _game = await Task.Run(() => _settings.Detect());
             LauncherLog.Write($"detect: steam={_game.SteamRoot} running={_game.SteamRunning} game={_game.GameDir} problems={string.Join(" | ", _game.Problems)}");
             if (_game.Ready) { _setupStatus.Text = "● Ready to play"; _setupStatus.Foreground = Good; }
-            else { _setupStatus.Text = "● " + (_game.Problems.FirstOrDefault() ?? "Not ready"); _setupStatus.Foreground = Warn; }
+            else { _setupStatus.Text = "● " + (_game.Problems.FirstOrDefault() ?? "Not ready"); _setupStatus.Foreground = Warn; ToolTip.SetTip(_setupStatus, _setupStatus.Text); }
 
             SetStatus("Loading the server list…", busyIndicator: true);
             _ = LoadForumNewsAsync();
