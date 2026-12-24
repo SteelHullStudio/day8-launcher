@@ -399,7 +399,9 @@ namespace Day8.Launcher
             if (s == null) return null;
             bool alive;
             // A systemd unit knows best whether its processes still run (also when the launcher cannot see them).
-            if (!string.IsNullOrEmpty(s.Unit)) alive = UnitActive(s.Unit);
+            // It stays active while anything in it runs (the wineserver a game may still use, GameStarter.SharedUnitExit), so
+            // after its first minutes the server's own program must be in it too.
+            if (!string.IsNullOrEmpty(s.Unit)) alive = UnitActive(s.Unit) && (DateTime.UtcNow - s.Started < StartGrace || ServerInUnit(s.Unit));
             else if (GameInstall.IsWindows) alive = s.Pid > 0 && GameStarter.Alive(s.Pid);
             // Proton: the pid is the wrapper; the server itself may still run.
             else alive = (s.Pid > 0 && GameStarter.Alive(s.Pid)) || GameStarter.ServerProcesses().Any();
@@ -407,6 +409,50 @@ namespace Day8.Launcher
             try { File.Delete(StatePath()); } catch { }
             return null;
         }
+
+        /// <summary>While the server is starting, Proton may not have started the game's program yet: the unit alone counts.</summary>
+        public static readonly TimeSpan StartGrace = TimeSpan.FromMinutes(3);
+
+        /// <summary>The pids in a systemd user unit (cgroup v2), or null when that cannot be read.</summary>
+        internal static List<int> UnitPids(string unit)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("systemctl") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                foreach (var a in new[] { "--user", "show", "-p", "ControlGroup", "--value", unit }) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi);
+                var cg = p.StandardOutput.ReadToEnd().Trim();
+                p.WaitForExit(5000);
+                if (cg.Length == 0) return null;
+                var procs = "/sys/fs/cgroup" + cg + "/cgroup.procs";
+                if (!File.Exists(procs)) return null;
+                return File.ReadAllLines(procs).Select(l => int.TryParse(l.Trim(), out var n) ? n : 0).Where(n => n > 0).ToList();
+            }
+            catch { return null; }
+        }
+
+        /// <summary>True when the game's server program (7DaysToDie.exe -dedicated) runs in the unit; when the unit cannot be read, anywhere.</summary>
+        private static bool ServerInUnit(string unit)
+        {
+            var pids = UnitPids(unit);
+            if (pids == null) return GameStarter.ServerProcesses().Any();
+            return pids.Any(pid => GameStarter.ArgvOf(pid) is string[] argv && IsServerProgram(argv));
+        }
+
+        internal static bool IsServerProgram(string[] argv) =>
+            argv.Length > 0 && argv[0].EndsWith("7DaysToDie.exe", StringComparison.OrdinalIgnoreCase) && GameStarter.IsServerArgs(argv);
+
+        /// <summary>
+        /// Of the processes in the server's unit, those that are the server's own: its Proton (the unit's main program), Proton's
+        /// steam.exe for it and the game's server program. Never the prefix's wineserver or its services (winedevice, explorer,
+        /// services, plugplay, rpcss, ...): a running game shares them, and they end by themselves after the last program.
+        /// </summary>
+        public static List<int> ServerOwn(IEnumerable<(int pid, string[] argv)> procs, int mainPid) =>
+            procs.Where(p => p.pid == mainPid
+                             || (p.argv != null && p.argv.Length > 0 && (IsServerProgram(p.argv)
+                                 || p.argv[0].EndsWith("\\steam.exe", StringComparison.OrdinalIgnoreCase) || p.argv[0].EndsWith("/steam.exe", StringComparison.OrdinalIgnoreCase)
+                                 || p.argv.Any(a => a.EndsWith("/proton")) && p.argv.Contains("run"))))
+                 .Select(p => p.pid).Distinct().ToList();
 
         /// <summary>True while the systemd user unit runs. When systemd cannot be asked: true (never stop a server on a guess).</summary>
         private static bool UnitActive(string unit)
@@ -504,13 +550,14 @@ namespace Day8.Launcher
             ContentUrl = $"http://127.0.0.1:{s.ContentPort}/day8/", World = s.World, LocalRoot = Dir(),
         };
 
+        /// <summary>How often <see cref="WaitReady"/> asks the starting server, per 2 seconds.</summary>
+        public const int ReadyChecksPer2s = 4;
+
         /// <summary>
         /// Waits until the server's content manifest answers: Day8Core serves it once the world is loaded and the resources
         /// have started. <paramref name="stage"/> gets the server log's latest step. False (with a reason) when the server
         /// stopped or the time ran out.
         /// </summary>
-        public const int ReadyChecksPer2s = 4;
-
         public static async Task<(bool ok, string why)> WaitReady(LocalServerState s, TimeSpan timeout, Action<string> stage = null, CancellationToken ct = default)
         {
             var until = DateTime.UtcNow + timeout;
@@ -527,9 +574,11 @@ namespace Day8.Launcher
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { }
-                var step = Stage(s.Log);
+                // The log's tail once per round, for both the step and a fatal line.
+                var tail = Tail(s.Log, 400);
+                var step = Stage(tail);
                 if (step != null && step != last) { last = step; stage?.Invoke(step); }
-                var fatal = Fatal(s.Log);
+                var fatal = Fatal(tail);
                 if (fatal != null) return (false, fatal);
                 gone = Running() == null ? gone + 1 : 0;
                 if (gone >= 3 * ReadyChecksPer2s) return (false, "the server stopped while starting" + (last != null ? $" (last step: {last})" : ""));
@@ -540,9 +589,11 @@ namespace Day8.Launcher
         }
 
         /// <summary>The latest recognisable step in the server log, in words for the player.</summary>
-        public static string Stage(string log)
+        public static string Stage(string log) => Stage(Tail(log, 400));
+
+        /// <summary><see cref="Stage(string)"/> for log lines already read.</summary>
+        public static string Stage(List<string> lines)
         {
-            var lines = Tail(log, 400);
             for (int i = lines.Count - 1; i >= 0; i--)
             {
                 var l = lines[i];
@@ -557,9 +608,12 @@ namespace Day8.Launcher
         }
 
         /// <summary>A line that means the server will not come up (a port taken, a bad config), or null.</summary>
-        public static string Fatal(string log)
+        public static string Fatal(string log) => Fatal(Tail(log, 400));
+
+        /// <summary><see cref="Fatal(string)"/> for log lines already read.</summary>
+        public static string Fatal(List<string> lines)
         {
-            foreach (var l in Tail(log, 400))
+            foreach (var l in lines)
             {
                 if (l.Contains("No server config file loaded")) return "the server could not read its configuration";
                 if (l.Contains("GameName is empty or contains invalid characters")) return "the game name has characters the game does not allow";
@@ -634,7 +688,13 @@ namespace Day8.Launcher
             try
             {
                 if (GameInstall.IsWindows) { try { Process.GetProcessById(s.Pid).Kill(true); } catch { } }
-                else if (!string.IsNullOrEmpty(s.Unit)) Run("systemctl", "--user", "stop", s.Unit);
+                else if (!string.IsNullOrEmpty(s.Unit))
+                {
+                    // A game that still runs uses the prefix's wineserver, which lives in this unit: then only the server's own
+                    // programs end (a stop of the unit would end the game with it). No game: the whole unit, as before.
+                    if (GameStarter.GameProcesses().Any() && UnitPids(s.Unit) is List<int> pids) KillOwn(s.Unit, pids);
+                    else Run("systemctl", "--user", "stop", s.Unit);
+                }
                 else
                 {
                     if (s.Pid > 0) Run("kill", "-TERM", "-" + s.Pid);
@@ -643,6 +703,25 @@ namespace Day8.Launcher
             }
             catch (Exception e) { LauncherLog.Write("singleplayer: kill failed: " + e.Message); }
             try { File.Delete(StatePath()); } catch { }
+        }
+
+        private static void KillOwn(string unit, List<int> pids)
+        {
+            var main = 0;
+            try
+            {
+                var psi = new ProcessStartInfo("systemctl") { UseShellExecute = false, RedirectStandardOutput = true };
+                foreach (var a in new[] { "--user", "show", "-p", "MainPID", "--value", unit }) psi.ArgumentList.Add(a);
+                using var p = Process.Start(psi);
+                int.TryParse(p.StandardOutput.ReadToEnd().Trim(), out main);
+                p.WaitForExit(3000);
+            }
+            catch { }
+            var own = ServerOwn(pids.Select(pid => (pid, GameStarter.ArgvOf(pid))), main);
+            LauncherLog.Write($"singleplayer: a game still runs: ending only the server's own {own.Count} process(es) in {unit}, not the wineserver the game shares");
+            foreach (var pid in own) Run("kill", "-TERM", pid.ToString());
+            for (int i = 0; i < 20 && own.Any(GameStarter.Alive); i++) Thread.Sleep(500);
+            foreach (var pid in own.Where(GameStarter.Alive)) Run("kill", "-KILL", pid.ToString());
         }
 
         private static void Run(string file, params string[] args)

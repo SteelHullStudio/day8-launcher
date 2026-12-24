@@ -358,7 +358,7 @@ namespace Day8.Launcher
                     Parallel.ForEach(missing.ToList(), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, f =>
                     {
                         var sha = f.Sha256.ToLowerInvariant();
-                        var how = map.TryGetValue(sha, out var src) ? LocalFiles.Take(src, f.Size, sha, CachePath(sha)) : LocalFiles.Taken.No;
+                        var how = map.TryGetValue(sha, out var src) ? LocalFiles.Take(src, f.Size, sha, CachePath(sha), LocalFiles.Linkable(server.LocalRoot, src, f.Size)) : LocalFiles.Taken.No;
                         if (how == LocalFiles.Taken.No) { rest.Enqueue(f); return; }
                         lock (result)
                         {

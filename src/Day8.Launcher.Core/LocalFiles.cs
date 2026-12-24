@@ -10,9 +10,16 @@ namespace Day8.Launcher
     /// <summary>
     /// The own world's server is on this PC: its files come into the cache from where they are, not over HTTP. Day8Core
     /// (playing alone) writes day8data/content-local.txt, "sha256 TAB path" relative to the singleplayer folder. A file is
-    /// taken as a hard link when the cache is on the same disk (no second copy, nothing written) and as a copy otherwise, and
-    /// only when its bytes have the SHA-256 the server's file list gives: as strict as a download. Anything not listed, not
-    /// found or not matching is downloaded as for any server.
+    /// taken only when its bytes have the SHA-256 the server's file list gives: as strict as a download. Anything not listed,
+    /// not found or not matching is downloaded as for any server.
+    ///
+    /// Linked or copied: a hard link makes the player's file, the cache file and (on Windows) the file in the game's mod folder
+    /// one and the same file. An editor that saves in place would then change it under a running game, a program that has it
+    /// open on Windows could keep the player from saving it, and anything that ever wrote into the mod folder would write into
+    /// the player's own resource. So only what nobody edits is linked, and that is where the gain is: the world (userdata/
+    /// GeneratedWorlds), what the server makes itself (day8data: converted mods, the world pack's ModInfo) and any file of
+    /// <see cref="LinkFrom"/> or more (model bundles, height maps). Everything smaller (scripts, pages, XML, pictures) is
+    /// copied. A link needs the cache on the same disk; on another disk everything is copied.
     ///
     /// A link shares the file with the server: if that file is later changed in place, the cache would change with it. So
     /// every link is remembered (cache/linked.txt, with the file's time and size); a linked file whose time or size moved is
@@ -23,6 +30,19 @@ namespace Day8.Launcher
     {
         public const string FileName = "content-local.txt";
         public enum Taken { No, Linked, Copied }
+
+        /// <summary>Files this size or larger are linked (a copy of a small file costs next to nothing).</summary>
+        public const long LinkFrom = 4L << 20;
+
+        /// <summary>True when <paramref name="full"/> (inside <paramref name="root"/>) may be a link rather than a copy.</summary>
+        public static bool Linkable(string root, string full, long size)
+        {
+            if (size >= LinkFrom) return true;
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(full)) return false;
+            var r = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            bool Under(params string[] parts) => full.StartsWith(r + Path.Combine(parts) + Path.DirectorySeparatorChar, PathCase);
+            return Under("userdata", "GeneratedWorlds") || Under("day8data");
+        }
 
         private static StringComparison PathCase => GameInstall.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
@@ -54,9 +74,10 @@ namespace Day8.Launcher
 
         /// <summary>
         /// Puts <paramref name="src"/> into the cache at <paramref name="cachePath"/> when its bytes have <paramref name="sha"/>:
-        /// a hard link when it can be one, a copy otherwise. No: the file is not there, differs, or could not be taken.
+        /// a hard link when <paramref name="mayLink"/> and it can be one, a copy otherwise. No: the file is not there, differs,
+        /// or could not be taken.
         /// </summary>
-        public static Taken Take(string src, long size, string sha, string cachePath)
+        public static Taken Take(string src, long size, string sha, string cachePath, bool mayLink = true)
         {
             sha = sha.ToLowerInvariant();
             try
@@ -68,7 +89,7 @@ namespace Day8.Launcher
                 Directory.CreateDirectory(Path.GetDirectoryName(cachePath));
                 var tmp = cachePath + ".local-" + Guid.NewGuid().ToString("N").Substring(0, 8);
                 // A symbolic link in the server's folder could point anywhere and change: only ever copied.
-                if (!symbolic && Link(src, tmp))
+                if (mayLink && !symbolic && Link(src, tmp))
                 {
                     var before = new FileInfo(tmp);
                     var ticks = before.LastWriteTimeUtc.Ticks;

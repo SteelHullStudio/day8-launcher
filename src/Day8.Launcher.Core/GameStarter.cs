@@ -108,6 +108,13 @@ namespace Day8.Launcher
         }
 
         /// <summary>
+        /// systemd: the unit ends when everything in it has ended, not when its first program does. Without it systemd ends
+        /// what is left in the unit (the wineserver too) as soon as the server's Proton has ended. Needs systemd 250 or newer;
+        /// an older one refuses it, and the unit is then made without (as before).
+        /// </summary>
+        public const string SharedUnitExit = "ExitType=cgroup";
+
+        /// <summary>
         /// Starts a program of the game install detached from the launcher (the game, or the game as a local server) and
         /// returns at once. Its output (on Linux Proton's too) goes to <paramref name="log"/>. <paramref name="ownEnvironment"/>:
         /// on Windows the variables go to this process only, not to the launcher (and so not to later starts).
@@ -115,7 +122,9 @@ namespace Day8.Launcher
         /// to it. On Windows its process runs below normal priority; it still gets all the processor time the game leaves.
         /// On Linux nothing is lowered: under Proton the server and the game share one prefix and so one wineserver (and its
         /// services), started by whichever program comes first, the server. Lowered with the server, the game would wait for a
-        /// slower wineserver; no lower priority is better than a slower game.
+        /// slower wineserver; no lower priority is better than a slower game. For the same reason the server's unit lives as long
+        /// as anything in it runs (<see cref="SharedUnitExit"/>): the shared wineserver was born there, and a game that still
+        /// uses it (at its main menu after the player left) must not lose it when the server stops.
         /// </summary>
         public static StartResult StartProcess(GameInstall g, string file, List<string> args, Dictionary<string, string> env, string log, string unitPrefix, string title, bool ownEnvironment = false, bool background = false)
         {
@@ -156,17 +165,28 @@ namespace Day8.Launcher
             if (SystemdRunAvailable())
             {
                 var unit = $"{unitPrefix}-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
-                var sr = new ProcessStartInfo("systemd-run") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-                foreach (var a in new[] { "--user", $"--unit={unit}", "--collect", "--quiet", $"--working-directory={g.GameDir}",
-                                          "-p", $"StandardOutput=append:{log}", "-p", $"StandardError=append:{log}" })
-                    sr.ArgumentList.Add(a);
-                foreach (var kv in env) sr.ArgumentList.Add($"--setenv={kv.Key}={kv.Value}");
-                sr.ArgumentList.Add(file);
-                foreach (var a in args) sr.ArgumentList.Add(a);
-                using var p = Process.Start(sr);
-                var err = p.StandardError.ReadToEnd();
-                p.WaitForExit(10000);
-                if (p.ExitCode == 0)
+                (int code, string err) Unit(bool shared)
+                {
+                    var sr = new ProcessStartInfo("systemd-run") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+                    foreach (var a in new[] { "--user", $"--unit={unit}", "--collect", "--quiet", $"--working-directory={g.GameDir}",
+                                              "-p", $"StandardOutput=append:{log}", "-p", $"StandardError=append:{log}" })
+                        sr.ArgumentList.Add(a);
+                    if (shared) { sr.ArgumentList.Add("-p"); sr.ArgumentList.Add(SharedUnitExit); }
+                    foreach (var kv in env) sr.ArgumentList.Add($"--setenv={kv.Key}={kv.Value}");
+                    sr.ArgumentList.Add(file);
+                    foreach (var a in args) sr.ArgumentList.Add(a);
+                    using var p = Process.Start(sr);
+                    var e = p.StandardError.ReadToEnd();
+                    p.WaitForExit(10000);
+                    return (p.ExitCode, e);
+                }
+                var (code, err) = Unit(background);
+                if (code != 0 && background)
+                {
+                    File.AppendAllText(log, $"systemd-run refused {SharedUnitExit} ({err.Trim()}): started without it\n");
+                    (code, err) = Unit(false);
+                }
+                if (code == 0)
                 {
                     r.Method = "systemd-run";
                     r.Unit = unit;
@@ -174,7 +194,7 @@ namespace Day8.Launcher
                     File.AppendAllText(log, $"(started as systemd user unit {unit})\n");
                     return r;
                 }
-                File.AppendAllText(log, $"systemd-run failed ({p.ExitCode}): {err.Trim()} - falling back to setsid\n");
+                File.AppendAllText(log, $"systemd-run failed ({code}): {err.Trim()} - falling back to setsid\n");
             }
 
             // Linux fallback: new session (setsid) so closing the launcher, its terminal or a distrobox-host-exec
@@ -297,6 +317,17 @@ namespace Day8.Launcher
                 return Math.Max(0, uptime - startTicks / 100.0);   // USER_HZ is 100 on Linux
             }
             catch { return 0; }
+        }
+
+        /// <summary>Linux: the program and arguments of a process, or null when it is gone.</summary>
+        internal static string[] ArgvOf(int pid)
+        {
+            try
+            {
+                var raw = File.ReadAllText($"/proc/{pid}/cmdline");
+                return raw.Length == 0 ? null : raw.TrimEnd('\0').Split('\0');
+            }
+            catch { return null; }
         }
 
         private static IEnumerable<(int pid, string[] argv)> LinuxProcesses()
