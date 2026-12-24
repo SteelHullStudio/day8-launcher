@@ -173,6 +173,7 @@ namespace Day8.Launcher
                         sr.ArgumentList.Add(a);
                     if (shared) { sr.ArgumentList.Add("-p"); sr.ArgumentList.Add(SharedUnitExit); }
                     foreach (var kv in env) sr.ArgumentList.Add($"--setenv={kv.Key}={kv.Value}");
+                    foreach (var kv in DisplayEnvironment(env, ManagerEnvironment(), Environment.GetEnvironmentVariable, File.Exists)) sr.ArgumentList.Add($"--setenv={kv.Key}={kv.Value}");
                     sr.ArgumentList.Add(file);
                     foreach (var a in args) sr.ArgumentList.Add(a);
                     using var p = Process.Start(sr);
@@ -221,6 +222,61 @@ namespace Day8.Launcher
             }
             r.Method = "setsid";
             return r;
+        }
+
+        /// <summary>The variables that say where the screen is.</summary>
+        public static readonly string[] DisplayVariables = { "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY" };
+
+        /// <summary>
+        /// What a unit needs besides <paramref name="env"/> to find the screen. A unit gets the environment of the user's
+        /// systemd, not the launcher's, and after a restart that one can lack the screen (seen on 24 December: the game and
+        /// the own world's server then end at once with "Failed to create batch mode window"). The user's systemd is kept
+        /// when it has a value: the desktop session updates it at every login, the launcher's own copy can be from an older
+        /// one. Only what it lacks comes from the launcher, and an XAUTHORITY file that is gone is never passed on.
+        /// </summary>
+        public static List<KeyValuePair<string, string>> DisplayEnvironment(IDictionary<string, string> env, IDictionary<string, string> manager,
+            Func<string, string> own, Func<string, bool> fileExists)
+        {
+            var list = new List<KeyValuePair<string, string>>();
+            foreach (var v in DisplayVariables)
+            {
+                if (env.ContainsKey(v)) continue;
+                if (manager != null && manager.TryGetValue(v, out var m) && !string.IsNullOrEmpty(m)) continue;
+                var value = own(v);
+                if (string.IsNullOrEmpty(value)) continue;
+                if (v == "XAUTHORITY" && !fileExists(value)) continue;
+                list.Add(new KeyValuePair<string, string>(v, value));
+            }
+            return list;
+        }
+
+        /// <summary>The user's systemd environment (systemctl --user show-environment), read at each start; null when it cannot be read.</summary>
+        internal static Dictionary<string, string> ManagerEnvironment()
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo("systemctl") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, ArgumentList = { "--user", "show-environment" } });
+                var text = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(5000);
+                if (p.ExitCode != 0) return null;
+                return ParseEnvironment(text);
+            }
+            catch { return null; }
+        }
+
+        /// <summary>NAME=value lines; systemd quotes values with special characters as $'...'.</summary>
+        public static Dictionary<string, string> ParseEnvironment(string text)
+        {
+            var d = new Dictionary<string, string>();
+            foreach (var line in (text ?? "").Split('\n'))
+            {
+                var i = line.IndexOf('=');
+                if (i <= 0) continue;
+                var v = line.Substring(i + 1).TrimEnd('\r');
+                if (v.StartsWith("$'") && v.EndsWith("'")) v = v.Substring(2, v.Length - 3);
+                d[line.Substring(0, i)] = v;
+            }
+            return d;
         }
 
         private static bool SystemdRunAvailable()
