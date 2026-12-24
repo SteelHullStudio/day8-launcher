@@ -237,16 +237,11 @@ namespace Day8.Launcher.App
         {
             var connect = new Button { Content = "Connect" };
             connect.Click += async (_, __) => await Launch(_direct.Text?.Trim(), false);
-            var alone = new Button { Content = "Singleplayer" };
-            ToolTip.SetTip(alone, "Your own world on a Day8 server on this PC");
-            alone.Click += (_, __) => Navigate("solo");
             _playButtons.Add(connect);
 
             var leftSide = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             leftSide.Children.Add(new TextBlock { Text = "Direct connect", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center });
             leftSide.Children.Add(_direct); leftSide.Children.Add(connect);
-            leftSide.Children.Add(new Border { Width = 1, Background = Line, Margin = new Thickness(8, 4) });
-            leftSide.Children.Add(alone);
 
             var rightSide = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
             _nuiLine.Foreground = Muted;

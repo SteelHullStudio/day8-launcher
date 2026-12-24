@@ -138,7 +138,7 @@ namespace Day8.Launcher.App
             var resDir = LocalServer.ResourcesDir();
             page.Children.Add(new TextBlock
             {
-                Text = $"Put downloaded Day8 resources (each folder containing resource.lua) inside {resDir}, then check them below to enable. Find official addons, ORP, and community resources on the Day8 website or Nexus Mods.",
+                Text = $"The launcher never downloads resources by itself. Get them on Nexus Mods (the buttons below), unzip them, put each folder (the one with resource.lua in it) in {resDir}, press Reload and tick them to turn them on.",
                 Foreground = Muted, TextWrapping = TextWrapping.Wrap, MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Left,
             });
             var resPanel = new StackPanel { Spacing = 4 };
@@ -193,9 +193,22 @@ namespace Day8.Launcher.App
             };
             var openRes = new Button { Content = "Open the resources folder" };
             openRes.Click += (_, __) => OpenFolder(resDir);
-            var findRes = new Button { Content = "Find resources online" };
-            findRes.Click += (_, __) => OpenUrl("https://day8.steelhullstudio.nl/resources/");
-            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { reload, openRes, findRes } });
+            resPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { reload, openRes } });
+            // Where to get resources: Nexus first, the site's directory second. Only links: nothing is downloaded here.
+            var get = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            get.Children.Add(new TextBlock { Text = "Find resources:", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 6) });
+            foreach (var (name, what, id) in ResourceLinks.Official)
+            {
+                var b = new Button { Content = name + " on Nexus", Margin = new Thickness(0, 0, 8, 6) };
+                ToolTip.SetTip(b, what);
+                var url = ResourceLinks.Nexus(id);
+                b.Click += (_, __) => OpenUrl(url);
+                get.Children.Add(b);
+            }
+            var dirRes = new Button { Content = "More in the resource directory", Margin = new Thickness(0, 0, 8, 6) };
+            dirRes.Click += (_, __) => OpenUrl(ResourceLinks.Directory);
+            get.Children.Add(dirRes);
+            resPanel.Children.Add(get);
             page.Children.Add(Card(resPanel));
 
             // The resources' XML against each other and against the game, before the next start
