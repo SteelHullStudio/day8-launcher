@@ -78,7 +78,10 @@ namespace Day8.Launcher.App
                 var missing = p.Needs.Where(n => !packs.Any(c => c.Pack.Id.Equals(n, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)).ToList();
                 var on = _wgPreset == p.Id;
                 var body = new StackPanel { Spacing = 4, Width = 196 };
-                if (PresetPicture(p.Id) is Bitmap pic) body.Children.Add(new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) });
+                body.Children.Add(PresetPicture(p.Id) is Bitmap pic
+                    ? new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) }
+                    : new Border { Height = 110, Background = Brush.Parse("#0d0a08"), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 0, 4),
+                                   Child = new TextBlock { Text = "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
                 body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
@@ -300,17 +303,76 @@ namespace Day8.Launcher.App
                 DockPanel.SetDock(info, Dock.Bottom); dock.Children.Add(info);
             }
 
-            Control map;
-            Bitmap bmp = null;
-            try { if (w?.Picture != null) { using var s = File.OpenRead(w.Picture); bmp = Bitmap.DecodeToWidth(s, 1024); } } catch { }
-            if (bmp != null) map = new Image { Source = bmp, Stretch = Stretch.Uniform };
-            else map = new TextBlock
+            // The map drawn from the world's own files (kept beside the worlds), and the facts beside it.
+            var image = new Image { Stretch = Stretch.Uniform };
+            var placeholder = new TextBlock
             {
-                Text = w == null ? "No world made yet.\nChoose a start, a seed and a size, and press Make world." : "This world has no map picture.",
+                Text = w == null ? "No world made yet.\nChoose a start, a seed and a size, and press Make world." : "Drawing the map…",
                 Foreground = Muted, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap,
             };
-            dock.Children.Add(new Border { Child = map, Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(8) });
+            var facts = new StackPanel { Spacing = 6, Margin = new Thickness(14, 0, 0, 0), Width = 230 };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            grid.Children.Add(new Border { Child = new Panel { Children = { placeholder, image } }, Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(8) });
+            Grid.SetColumn(facts, 1); grid.Children.Add(facts);
+            dock.Children.Add(grid);
+            if (w != null)
+            {
+                var dir = w.Dir;
+                var madeInfo = WorldGen.ReadMadeInfo().TryGetValue(w.Name, out var mi) ? mi : null;
+                Task.Run(() => { try { return WorldMap.Cached(dir); } catch { return (null, null); } }).ContinueWith(t => Dispatcher.UIThread.Post(() =>
+                {
+                    var (png, f) = t.Result;
+                    if (png == null) { placeholder.Text = "This world's files could not be read for a map."; return; }
+                    try { image.Source = new Bitmap(png); placeholder.IsVisible = false; } catch { }
+                    FillFacts(facts, w, f, madeInfo);
+                }));
+            }
             return dock;
+        }
+
+        private void FillFacts(StackPanel p, MadeWorld w, MapFacts f, Dictionary<string, string> made)
+        {
+            p.Children.Clear();
+            void Fact(string label, string value)
+            {
+                var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                g.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 13 });
+                var v = new TextBlock { Text = value, Foreground = Fg, FontSize = 13, FontWeight = FontWeight.SemiBold };
+                Grid.SetColumn(v, 1); g.Children.Add(v);
+                p.Children.Add(g);
+            }
+            p.Children.Add(new TextBlock { Text = "In this world", FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg, FontFamily = Heading });
+            if (f.Size > 0) Fact("Size", SizeText(f.Size));
+            Fact("Towns", f.Towns.ToString());
+            Fact("Buildings", f.Buildings.ToString("N0"));
+            Fact("Places in the wild", f.Wilderness.ToString());
+            Fact("Traders", f.Traders.ToString());
+            if (made != null && made.TryGetValue("seconds", out var sec)) Fact("Made in", sec + " s");
+            if (f.TraderSpots.Count > 0)
+                p.Children.Add(new TextBlock { Text = string.Join(", ", f.TraderSpots.GroupBy(t => t.Name).OrderByDescending(g => g.Count()).Select(g => $"{char.ToUpperInvariant(g.Key[0])}{g.Key.Substring(1)} {g.Count()}")), Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            p.Children.Add(new TextBlock { Text = "Biomes", FontWeight = FontWeight.SemiBold, Foreground = Fg, Margin = new Thickness(0, 8, 0, 0) });
+            foreach (var b in f.Biomes)
+            {
+                var c = WorldMap.BiomeColours.First(x => x.name == b.Key).muted;
+                var bar = new Border { Background = new SolidColorBrush(Color.FromRgb((byte)(c >> 16), (byte)(c >> 8), (byte)c)), Height = 8, Width = Math.Max(2, 120 * b.Value), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Center };
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("90,*,Auto") };
+                row.Children.Add(new TextBlock { Text = char.ToUpperInvariant(b.Key[0]) + b.Key.Substring(1), Foreground = Muted, FontSize = 12 });
+                Grid.SetColumn(bar, 1); row.Children.Add(bar);
+                var pct = new TextBlock { Text = (b.Value * 100).ToString("0") + " %", Foreground = Fg, FontSize = 12 };
+                Grid.SetColumn(pct, 2); row.Children.Add(pct);
+                p.Children.Add(row);
+            }
+            p.Children.Add(new TextBlock { Text = "On the map", FontWeight = FontWeight.SemiBold, Foreground = Fg, Margin = new Thickness(0, 8, 0, 0) });
+            void Key(uint c, string text, bool round)
+            {
+                var swatch = new Border { Width = round ? 10 : 18, Height = round ? 10 : 4, CornerRadius = new CornerRadius(round ? 5 : 1), Background = new SolidColorBrush(Color.FromRgb((byte)(c >> 16), (byte)(c >> 8), (byte)c)), VerticalAlignment = VerticalAlignment.Center };
+                p.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new Border { Width = 18, Child = swatch }, new TextBlock { Text = text, Foreground = Muted, FontSize = 12 } } });
+            }
+            Key(WorldMap.Trader, "Trader", true);
+            Key(WorldMap.Town, "Building", true);
+            Key(WorldMap.Road, "Road", false);
+            Key(WorldMap.Water, "Water", false);
+            p.Children.Add(new TextBlock { Text = "Counted from the world's own files. Town names are not in them.", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
         }
 
         /// <summary>A short form of a long path: the home folder as ~.</summary>

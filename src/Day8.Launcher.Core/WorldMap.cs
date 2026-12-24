@@ -1,0 +1,333 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace Day8.Launcher
+{
+    public sealed class TraderSpot { public string Name; public int X, Z; }
+
+    /// <summary>What a made world holds, counted from its own files (prefabs.xml, biomes.png).</summary>
+    public sealed class MapFacts
+    {
+        public int Size, Towns, Buildings, Traders, Wilderness;
+        /// <summary>Biome name → share of the land, 0 to 1.</summary>
+        public Dictionary<string, double> Biomes = new Dictionary<string, double>();
+        /// <summary>Trader positions in world metres (x east, z north; 0,0 the middle).</summary>
+        public List<TraderSpot> TraderSpots = new List<TraderSpot>();
+    }
+
+    /// <summary>
+    /// Draws a made world as the launcher shows it: muted biome colours with the light from the height map, water, roads,
+    /// towns and trader marks, all read from the world's own files. Nothing is invented: no town names (the files have none).
+    /// </summary>
+    public static class WorldMap
+    {
+        // ------------------------------------------------------------------ PNG, read row by row (8-bit grey/RGB/RGBA)
+
+        /// <summary>Reads a PNG row by row and gives each row (as RGBA) to <paramref name="row"/>; no whole picture in memory.</summary>
+        public static (int w, int h) ReadPng(string path, Action<int, byte[]> row)
+        {
+            using var f = File.OpenRead(path);
+            var sig = new byte[8]; f.ReadExactly(sig);
+            int w = 0, h = 0, ct = 0, depth = 0;
+            var idat = new MemoryStream();
+            var head = new byte[8];
+            while (true)
+            {
+                if (f.Read(head, 0, 8) < 8) break;
+                int len = (head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3];
+                var type = System.Text.Encoding.ASCII.GetString(head, 4, 4);
+                var data = new byte[len]; f.ReadExactly(data); f.Seek(4, SeekOrigin.Current);
+                if (type == "IHDR") { w = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]; h = (data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7]; depth = data[8]; ct = data[9]; }
+                else if (type == "IDAT") idat.Write(data, 0, len);
+                else if (type == "IEND") break;
+            }
+            if (depth != 8 || data_interlaced(ct)) throw new InvalidDataException("unsupported PNG: " + path);
+            int bpp = ct switch { 0 => 1, 2 => 3, 4 => 2, 6 => 4, _ => throw new InvalidDataException("unsupported PNG colour type " + ct) };
+            idat.Position = 2; // zlib header
+            using var z = new DeflateStream(idat, CompressionMode.Decompress);
+            int stride = w * bpp;
+            var prev = new byte[stride]; var cur = new byte[stride]; var rgba = new byte[w * 4];
+            var ft = new byte[1];
+            for (int y = 0; y < h; y++)
+            {
+                z.ReadExactly(ft); z.ReadExactly(cur);
+                int fl = ft[0];
+                for (int x = 0; x < stride; x++)
+                {
+                    int a = x >= bpp ? cur[x - bpp] : 0, b = prev[x], c = x >= bpp ? prev[x - bpp] : 0;
+                    int p = fl switch
+                    {
+                        1 => a, 2 => b, 3 => (a + b) >> 1,
+                        4 => Paeth(a, b, c),
+                        _ => 0,
+                    };
+                    cur[x] = (byte)(cur[x] + p);
+                }
+                for (int x = 0; x < w; x++)
+                {
+                    int o = x * bpp;
+                    if (bpp >= 3) { rgba[x * 4] = cur[o]; rgba[x * 4 + 1] = cur[o + 1]; rgba[x * 4 + 2] = cur[o + 2]; rgba[x * 4 + 3] = bpp == 4 ? cur[o + 3] : (byte)255; }
+                    else { rgba[x * 4] = rgba[x * 4 + 1] = rgba[x * 4 + 2] = cur[o]; rgba[x * 4 + 3] = bpp == 2 ? cur[o + 1] : (byte)255; }
+                }
+                row(y, rgba);
+                (prev, cur) = (cur, prev);
+            }
+            return (w, h);
+        }
+
+        private static bool data_interlaced(int ct) => false;
+
+        private static int Paeth(int a, int b, int c)
+        {
+            int p = a + b - c, pa = Math.Abs(p - a), pb = Math.Abs(p - b), pc = Math.Abs(p - c);
+            return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        }
+
+        /// <summary>A PNG of an RGBA picture (for the cached map and the preset pictures).</summary>
+        public static void WritePng(string path, byte[] rgba, int w, int h)
+        {
+            using var f = File.Create(path);
+            void Chunk(string type, byte[] data)
+            {
+                var t = System.Text.Encoding.ASCII.GetBytes(type);
+                f.Write(new[] { (byte)(data.Length >> 24), (byte)(data.Length >> 16), (byte)(data.Length >> 8), (byte)data.Length });
+                f.Write(t); f.Write(data);
+                var crc = Crc(t.Concat(data).ToArray());
+                f.Write(new[] { (byte)(crc >> 24), (byte)(crc >> 16), (byte)(crc >> 8), (byte)crc });
+            }
+            f.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+            Chunk("IHDR", new byte[] { (byte)(w >> 24), (byte)(w >> 16), (byte)(w >> 8), (byte)w, (byte)(h >> 24), (byte)(h >> 16), (byte)(h >> 8), (byte)h, 8, 6, 0, 0, 0 });
+            var raw = new MemoryStream();
+            using (var z = new ZLibStream(raw, CompressionLevel.Optimal, true))
+                for (int y = 0; y < h; y++) { z.WriteByte(0); z.Write(rgba, y * w * 4, w * 4); }
+            Chunk("IDAT", raw.ToArray());
+            Chunk("IEND", new byte[0]);
+        }
+
+        private static uint[] _crc;
+        private static uint Crc(byte[] d)
+        {
+            if (_crc == null) { _crc = new uint[256]; for (uint n = 0; n < 256; n++) { var c = n; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1; _crc[n] = c; } }
+            uint r = 0xFFFFFFFF; foreach (var b in d) r = _crc[(r ^ b) & 0xFF] ^ (r >> 8);
+            return r ^ 0xFFFFFFFF;
+        }
+
+        // ------------------------------------------------------------------ the world's files, at the map's size
+
+        /// <summary>Per map pixel, the highest value of each channel over the block it covers (so a thin road stays visible).</summary>
+        public static byte[] BlockMax(string png, int px)
+        {
+            var o = new byte[px * px * 4];
+            int w = 0;
+            ReadPng(png, (y, row) =>
+            {
+                if (w == 0) w = row.Length / 4;
+                int oy = (int)((long)y * px / w);
+                if (oy >= px) return;
+                for (int x = 0; x < w; x++)
+                {
+                    int ox = (int)((long)x * px / w), i = (oy * px + ox) * 4, s = x * 4;
+                    for (int c = 0; c < 4; c++) if (row[s + c] > o[i + c]) o[i + c] = row[s + c];
+                }
+            });
+            return o;
+        }
+
+        /// <summary>Heights in metres at the map's size, from dtm.raw (16 bits a point, the first row in the file is the south).</summary>
+        public static float[] Heights(string dtm, int size, int px)
+        {
+            var hs = new float[px * px];
+            using var f = File.OpenRead(dtm);
+            var row = new byte[size * 2];
+            for (int oy = 0; oy < px; oy++)
+            {
+                int sy = (int)((oy + 0.5) * size / px);
+                f.Seek((long)sy * size * 2, SeekOrigin.Begin); f.ReadExactly(row);
+                for (int ox = 0; ox < px; ox++)
+                {
+                    int sx = (int)((ox + 0.5) * size / px);
+                    hs[oy * px + ox] = (row[sx * 2] | (row[sx * 2 + 1] << 8)) / 256f;
+                }
+            }
+            return hs;
+        }
+
+        /// <summary>The decorations of prefabs.xml: name and position (x east, z north, metres from the middle).</summary>
+        public static List<(string name, int x, int z)> Prefabs(string xml)
+        {
+            var list = new List<(string, int, int)>();
+            foreach (Match m in Regex.Matches(File.ReadAllText(xml), "name=\"([^\"]+)\"\\s+position=\"(-?\\d+),(-?[\\d.]+),(-?\\d+)\""))
+                list.Add((m.Groups[1].Value, int.Parse(m.Groups[2].Value), int.Parse(m.Groups[4].Value)));
+            return list;
+        }
+
+        /// <summary>A building someone would call one: not a road or town tile (rwg_), not a part of another, not rubble.</summary>
+        public static bool IsBuilding(string n) => !n.StartsWith("part_") && !n.StartsWith("rwg_") && !n.StartsWith("remnant_") && !n.StartsWith("rubble_") && !n.StartsWith("lot_") && !n.StartsWith("deco_");
+
+        /// <summary>Wilderness places: what stands alone, far from town tiles.</summary>
+        public static readonly string[] WildPrefixes = { "cave_", "wilderness_", "cabin_", "ranger_", "survivor_", "army_", "bombshelter_", "site_", "quarry_", "mine_", "bunker_", "installation_", "sawmill_", "roadside_", "farm_", "trailer_" };
+
+        /// <summary>Towns: groups of town tiles (rwg_) and buildings close together (cells of 150 m that touch), at least 6 of them.</summary>
+        public static int CountTowns(List<(string name, int x, int z)> prefabs)
+        {
+            const int cell = 150;
+            var cells = new Dictionary<(int, int), int>();
+            foreach (var p in prefabs.Where(p => p.name.StartsWith("rwg_") || (IsBuilding(p.name) && !WildPrefixes.Any(w => p.name.StartsWith(w)) && !p.name.StartsWith("trader_"))))
+            {
+                var k = ((int)Math.Floor(p.x / (double)cell), (int)Math.Floor(p.z / (double)cell));
+                cells[k] = cells.TryGetValue(k, out var c) ? c + 1 : 1;
+            }
+            var seen = new HashSet<(int, int)>();
+            int towns = 0;
+            foreach (var start in cells.Keys)
+            {
+                if (!seen.Add(start)) continue;
+                int count = 0; var q = new Queue<(int, int)>(); q.Enqueue(start);
+                while (q.Count > 0)
+                {
+                    var (cx, cz) = q.Dequeue(); count += cells[(cx, cz)];
+                    for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+                    {
+                        var n = (cx + dx, cz + dz);
+                        if (cells.ContainsKey(n) && seen.Add(n)) q.Enqueue(n);
+                    }
+                }
+                if (count >= 6) towns++;
+            }
+            return towns;
+        }
+
+        // ------------------------------------------------------------------ colours
+
+        /// <summary>The game's biome colours in biomes.png → the launcher's muted ones.</summary>
+        public static readonly (string name, byte r, byte g, byte b, uint muted)[] BiomeColours =
+        {
+            ("forest", 0, 64, 0, 0x45563C), ("burnt forest", 186, 0, 255, 0x574A50), ("desert", 255, 228, 119, 0x9A8A62),
+            ("snow", 255, 255, 255, 0xB9BCB8), ("wasteland", 255, 168, 0, 0x7A644A),
+        };
+        public const uint Water = 0x3A5868, Road = 0xD8C8A8, Town = 0xE9DDCB, Trader = 0xE3561A;
+
+        public static string BiomeOf(byte r, byte g, byte b)
+        {
+            string best = null; int bd = int.MaxValue;
+            foreach (var c in BiomeColours) { int d = Math.Abs(c.r - r) + Math.Abs(c.g - g) + Math.Abs(c.b - b); if (d < bd) { bd = d; best = c.name; } }
+            return best;
+        }
+
+        /// <summary>
+        /// The map of a made world, px by px, as RGBA (north up), and its facts. Water is where splat4 has blue; roads
+        /// are where splat3 has a road; the light comes from the north-west over the height map.
+        /// </summary>
+        public static (byte[] rgba, MapFacts facts) Render(string worldDir, int px = 768)
+        {
+            var facts = new MapFacts();
+            int size = 0;
+            try
+            {
+                var x = System.Xml.Linq.XDocument.Load(Path.Combine(worldDir, "map_info.xml"));
+                var v = x.Descendants("property").FirstOrDefault(e => (string)e.Attribute("name") == "HeightMapSize")?.Attribute("value")?.Value;
+                int.TryParse(v?.Split(',')[0], out size);
+            }
+            catch { }
+            var dtm = Path.Combine(worldDir, "dtm.raw");
+            if (size <= 0 && File.Exists(dtm)) size = (int)Math.Sqrt(new FileInfo(dtm).Length / 2);
+            facts.Size = size;
+            var biomes = BlockMax(Path.Combine(worldDir, "biomes.png"), px);
+            // biomes.png has no in-between colours: the block's top value is the colour itself (one pixel of it per map pixel at 768).
+            var heights = File.Exists(dtm) && size > 0 ? Heights(dtm, size, px) : new float[px * px];
+            var splat3 = File.Exists(Path.Combine(worldDir, "splat3.png")) ? BlockMax(Path.Combine(worldDir, "splat3.png"), px) : null;
+            var splat4 = File.Exists(Path.Combine(worldDir, "splat4.png")) ? BlockMax(Path.Combine(worldDir, "splat4.png"), px) : null;
+            var counts = new Dictionary<string, int>();
+            var rgba = new byte[px * px * 4];
+            double metresPerPx = size > 0 ? size / (double)px : 8;
+            for (int y = 0; y < px; y++)
+                for (int xx = 0; xx < px; xx++)
+                {
+                    int i = y * px + xx, o = i * 4;
+                    // picture rows: the first is the north; the height map's first row is the south
+                    int hy = px - 1 - y;
+                    var bname = BiomeOf(biomes[o], biomes[o + 1], biomes[o + 2]);
+                    counts[bname] = counts.TryGetValue(bname, out var n) ? n + 1 : 1;
+                    uint col = BiomeColours.First(c => c.name == bname).muted;
+                    float h = heights[hy * px + xx];
+                    float hw = heights[hy * px + Math.Max(0, xx - 1)], hn = heights[Math.Min(px - 1, hy + 1) * px + xx];
+                    double shade = 1 + Math.Clamp(((h - hw) + (h - hn)) / metresPerPx * 0.6, -0.28, 0.28);
+                    // splat4: water is a faint blue (30 in a 6144 world of 24 December), nothing in red or green
+                    bool water = splat4 != null && splat4[o + 2] > 0 && splat4[o] < 16 && splat4[o + 1] < 16;
+                    bool road = splat3 != null && (splat3[o] > 128 || splat3[o + 1] > 128);
+                    if (water) { col = Water; shade = 1; }
+                    double r = ((col >> 16) & 255) * shade, g = ((col >> 8) & 255) * shade, b = (col & 255) * shade;
+                    if (road && !water) { r = r * 0.35 + ((Road >> 16) & 255) * 0.65; g = g * 0.35 + ((Road >> 8) & 255) * 0.65; b = b * 0.35 + (Road & 255) * 0.65; }
+                    rgba[o] = (byte)Math.Clamp(r, 0, 255); rgba[o + 1] = (byte)Math.Clamp(g, 0, 255); rgba[o + 2] = (byte)Math.Clamp(b, 0, 255); rgba[o + 3] = 255;
+                }
+            int total = counts.Values.Sum();
+            foreach (var kv in counts.OrderByDescending(k => k.Value)) facts.Biomes[kv.Key] = kv.Value / (double)Math.Max(1, total);
+
+            var prefabsXml = Path.Combine(worldDir, "prefabs.xml");
+            if (File.Exists(prefabsXml) && size > 0)
+            {
+                var prefabs = Prefabs(prefabsXml);
+                facts.Buildings = prefabs.Count(p => IsBuilding(p.name));
+                facts.Wilderness = prefabs.Count(p => WildPrefixes.Any(w => p.name.StartsWith(w)));
+                facts.Towns = CountTowns(prefabs);
+                int ToPx(int metres) => (int)((metres + size / 2.0) * px / size);
+                void Dot(int cx, int cy, int rad, uint c, double a)
+                {
+                    for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++)
+                    {
+                        int X = cx + dx, Y = cy + dy;
+                        if (X < 0 || Y < 0 || X >= px || Y >= px || dx * dx + dy * dy > rad * rad) continue;
+                        int o = (Y * px + X) * 4;
+                        rgba[o] = (byte)(rgba[o] * (1 - a) + ((c >> 16) & 255) * a); rgba[o + 1] = (byte)(rgba[o + 1] * (1 - a) + ((c >> 8) & 255) * a); rgba[o + 2] = (byte)(rgba[o + 2] * (1 - a) + (c & 255) * a);
+                    }
+                }
+                foreach (var p in prefabs.Where(p => IsBuilding(p.name) && !p.name.StartsWith("trader_")))
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 1, Town, 0.55);
+                foreach (var p in prefabs.Where(p => p.name.StartsWith("trader_")))
+                {
+                    facts.TraderSpots.Add(new TraderSpot { Name = p.name.Substring("trader_".Length), X = p.x, Z = p.z });
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 6, 0x1A1512, 0.9);
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 4, Trader, 1);
+                }
+                facts.Traders = facts.TraderSpots.Count;
+            }
+            return (rgba, facts);
+        }
+
+        /// <summary>The map picture (PNG) and the facts of a made world, drawn once and kept beside the worlds; drawn again when
+        /// the world's files are newer than the kept picture.</summary>
+        public static (string png, MapFacts facts) Cached(string worldDir, int px = 768)
+        {
+            var png = CachePath(worldDir);
+            var json = Path.ChangeExtension(png, ".json");
+            var newest = WorldGen.LastWrite(worldDir);
+            if (File.Exists(png) && File.Exists(json) && File.GetLastWriteTimeUtc(png) >= newest)
+            {
+                try { return (png, System.Text.Json.JsonSerializer.Deserialize<MapFacts>(File.ReadAllText(json), JsonOptions)); } catch { }
+            }
+            var (rgba, facts) = Render(worldDir, px);
+            Directory.CreateDirectory(Path.GetDirectoryName(png));
+            WritePng(png, rgba, px, px);
+            File.WriteAllText(json, System.Text.Json.JsonSerializer.Serialize(facts, JsonOptions));
+            return (png, facts);
+        }
+
+        private static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new System.Text.Json.JsonSerializerOptions { IncludeFields = true };
+
+        /// <summary>Removes the kept map of a world (when the world is deleted).</summary>
+        public static void Forget(string worldDir)
+        {
+            var png = CachePath(worldDir);
+            try { File.Delete(png); File.Delete(Path.ChangeExtension(png, ".json")); } catch { }
+        }
+
+        /// <summary>Where the map of a world is kept: beside the worlds, never in the world's own folder.</summary>
+        public static string CachePath(string worldDir) =>
+            Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(worldDir)) ?? "", "worldgen-maps", Path.GetFileName(worldDir) + ".png");
+    }
+}

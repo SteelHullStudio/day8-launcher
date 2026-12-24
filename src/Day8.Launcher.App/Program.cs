@@ -64,7 +64,7 @@ namespace Day8.Launcher.App
             else if (view == "codemods") { w.ShowSingleplayer(); w.ShowSampleCodeMods(); }
             else if (view == "report") { w.ShowSingleplayer(); w.ShowSampleReport(); }
             else if (view == "checks") { w.ShowSingleplayer(); w.ShowSampleChecks(); }
-            if (view == "solo" || view == "checks")
+            if (view == "solo" || view == "checks" || view == "worldgen")
             {
                 // The page's conflict check runs in the background: give it a few seconds to show its result.
                 var settle = DateTime.UtcNow.AddSeconds(int.TryParse(Environment.GetEnvironmentVariable("DAY8_SHOT_SETTLE"), out var sec) && sec > 0 ? sec : 6);

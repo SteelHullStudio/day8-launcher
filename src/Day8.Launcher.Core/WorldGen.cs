@@ -327,7 +327,9 @@ namespace Day8.Launcher
                     string P(string n) => x.Descendants("property").FirstOrDefault(e => (string)e.Attribute("name") == n)?.Attribute("value")?.Value;
                     var size = P("HeightMapSize")?.Split(',')[0];
                     int.TryParse(size, out w.Size);
-                    w.Seed = P("Generation.Seed") ?? P("Seed");
+                    // the seed as typed is in <property class="Generation"><property name="Seed">; the top Seed is the game's number for it
+                    w.Seed = x.Descendants("property").FirstOrDefault(e => (string)e.Attribute("class") == "Generation")?.Elements("property")
+                                 .FirstOrDefault(e => (string)e.Attribute("name") == "Seed")?.Attribute("value")?.Value ?? P("Generation.Seed") ?? P("Seed");
                 }
                 catch { }
                 list.Add(w);
@@ -372,6 +374,7 @@ namespace Day8.Launcher
             var parent = Path.GetFullPath(generatedDir).TrimEnd(Path.DirectorySeparatorChar);
             if (!string.Equals(Path.GetDirectoryName(full), parent, StringComparison.Ordinal) || !Directory.Exists(full) || !File.Exists(Path.Combine(full, "map_info.xml"))) return false;
             Directory.Delete(full, true);
+            WorldMap.Forget(full);
             return true;
         }
 
