@@ -152,7 +152,7 @@ namespace Day8.Launcher.App
             refresh.Click += async (_, __) => await Refresh();
 
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 0, 0) };
-            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("settings", "Settings") })
+            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("resources", "Resources"), ("settings", "Settings") })
             {
                 var b = new Button { Content = label, Tag = key, FontFamily = Heading, FontSize = 16, FontWeight = FontWeight.SemiBold, Background = Brushes.Transparent, Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(0), BorderThickness = new Thickness(0, 0, 0, 2) };
                 b.Click += (_, __) => Navigate(key);
@@ -612,6 +612,7 @@ namespace Day8.Launcher.App
             else if (view == "servers") _main.Content = _browserView;
             else if (view == "solo") _main.Content = BuildSingleplayer();
             else if (view == "worldgen") _main.Content = BuildWorldGen();
+            else if (view == "resources") _main.Content = BuildResources();
             else { BuildHome(); _main.Content = _homeView; }
             foreach (var b in _navButtons)
             {
