@@ -20,10 +20,19 @@ namespace Day8.Launcher
 
         public static string Dir() => Path.Combine(Day8Profile.DataDir(), "images");
 
+        /// <summary>Pictures come only from the Day8 site's media, or (an account picture) over https from a Steel Hull Studio address.</summary>
+        public static bool Allowed(string url)
+        {
+            if (string.IsNullOrEmpty(url) || url.Length > 500) return false;
+            if (url.StartsWith(AllowedPrefix, StringComparison.Ordinal)) return true;
+            return Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(u.UserInfo) && u.IsDefaultPort
+                && (u.Host.Equals("steelhullstudio.nl", StringComparison.OrdinalIgnoreCase) || u.Host.EndsWith(".steelhullstudio.nl", StringComparison.OrdinalIgnoreCase));
+        }
+
         /// <summary>The image's bytes (from disk, else downloaded), or null.</summary>
         public static Task<byte[]> GetAsync(string url)
         {
-            if (string.IsNullOrEmpty(url) || !url.StartsWith(AllowedPrefix, StringComparison.Ordinal)) return Task.FromResult<byte[]>(null);
+            if (!Allowed(url)) return Task.FromResult<byte[]>(null);
             return Pending.GetOrAdd(url, Load);
         }
 

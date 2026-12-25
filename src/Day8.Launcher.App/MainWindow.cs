@@ -99,6 +99,7 @@ namespace Day8.Launcher.App
 
             var root = new DockPanel();
             var top = BuildTopBar(); DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
+            StartAccount();
             var bottom = BuildBottomBar(); DockPanel.SetDock(bottom, Dock.Bottom); root.Children.Add(bottom);
             root.Children.Add(_main);
             var layers = new Grid();
@@ -168,7 +169,7 @@ namespace Day8.Launcher.App
                 SelfUpdate.Restart(Environment.GetCommandLineArgs().Skip(1).ToArray());
                 Environment.Exit(0);
             };
-            right.Children.Add(_updateButton); right.Children.Add(_setupStatus); right.Children.Add(refresh);
+            right.Children.Add(_updateButton); right.Children.Add(_setupStatus); right.Children.Add(refresh); right.Children.Add(_accountSlot);
 
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
             g.Children.Add(brand);
