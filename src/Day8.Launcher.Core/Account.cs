@@ -322,6 +322,12 @@ namespace Day8.Launcher
             return ParseMe(d.RootElement);
         }
 
+        /// <summary>
+        /// Whether the list of own servers is asked again: never asked, or more than a minute ago. A failed try counts as asked, so a
+        /// launcher without a connection does not keep asking.
+        /// </summary>
+        public static bool ServersStale(DateTime lastAsked, DateTime now) => lastAsked == default || now - lastAsked > TimeSpan.FromMinutes(1);
+
         public static async Task<List<OwnServer>> ServersAsync(string site, string token, CancellationToken ct = default, Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send = null)
         {
             using var d = await Get(site + "/api/v1/launcher/servers", token, ct, send).ConfigureAwait(false);

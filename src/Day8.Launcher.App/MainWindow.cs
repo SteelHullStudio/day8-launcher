@@ -153,7 +153,7 @@ namespace Day8.Launcher.App
             refresh.Click += async (_, __) => await Refresh();
 
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 0, 0) };
-            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("resources", "Resources"), ("settings", "Settings") })
+            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("myservers", "My Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("resources", "Resources"), ("settings", "Settings") })
             {
                 var b = new Button { Content = label, Tag = key, FontFamily = Heading, FontSize = 16, FontWeight = FontWeight.SemiBold, Background = Brushes.Transparent, Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(0), BorderThickness = new Thickness(0, 0, 0, 2) };
                 b.Click += (_, __) => Navigate(key);
@@ -162,14 +162,21 @@ namespace Day8.Launcher.App
             }
             brand.Children.Add(nav);
 
-            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            // The status line gives way first when the window is narrow, so Refresh and the account button stay in view.
+            var right = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
             _updateButton.Click += (_, __) =>
             {
                 // A fresh start runs the update window, which installs the new version before anything else.
                 SelfUpdate.Restart(Environment.GetCommandLineArgs().Skip(1).ToArray());
                 Environment.Exit(0);
             };
-            right.Children.Add(_updateButton); right.Children.Add(_setupStatus); right.Children.Add(refresh); right.Children.Add(_accountSlot);
+            var statusRow = new DockPanel { LastChildFill = true, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            _updateButton.Margin = new Thickness(0, 0, 10, 0);
+            DockPanel.SetDock(_updateButton, Dock.Left);
+            statusRow.Children.Add(_updateButton); statusRow.Children.Add(_setupStatus);
+            right.Children.Add(statusRow);
+            refresh.Margin = new Thickness(10, 0, 0, 0); Grid.SetColumn(refresh, 1); right.Children.Add(refresh);
+            _accountSlot.Margin = new Thickness(10, 0, 0, 0); Grid.SetColumn(_accountSlot, 2); right.Children.Add(_accountSlot);
 
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
             g.Children.Add(brand);
@@ -608,13 +615,15 @@ namespace Day8.Launcher.App
 
         private void Navigate(string view)
         {
+            if (view != "myservers") { _probeLoop?.Cancel(); _probeLoop = null; }
             _view = view;
             if (view == "settings") { _settingsView = BuildSettings(); _main.Content = _settingsView; }
             else if (view == "servers") _main.Content = _browserView;
             else if (view == "solo") _main.Content = BuildSingleplayer();
             else if (view == "worldgen") _main.Content = BuildWorldGen();
             else if (view == "resources") _main.Content = BuildResources();
-            else { BuildHome(); _main.Content = _homeView; }
+            else if (view == "myservers" && SignedIn) _main.Content = BuildMyServers();
+            else { _view = view = "home"; BuildHome(); _main.Content = _homeView; }
             foreach (var b in _navButtons)
             {
                 var on = (string)b.Tag == view;
