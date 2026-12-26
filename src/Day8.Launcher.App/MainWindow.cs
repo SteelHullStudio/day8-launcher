@@ -82,7 +82,7 @@ namespace Day8.Launcher.App
         public MainWindow()
         {
             Title = "Day8 Launcher";
-            Width = 1120; Height = 700; MinWidth = 860; MinHeight = 560;
+            Width = 1120; Height = 700; MinWidth = 930; MinHeight = 560;
             Background = Bg;
             try
             {
@@ -99,6 +99,7 @@ namespace Day8.Launcher.App
 
             var root = new DockPanel();
             var top = BuildTopBar(); DockPanel.SetDock(top, Dock.Top); root.Children.Add(top);
+            StartAccount();
             var bottom = BuildBottomBar(); DockPanel.SetDock(bottom, Dock.Bottom); root.Children.Add(bottom);
             root.Children.Add(_main);
             var layers = new Grid();
@@ -146,13 +147,15 @@ namespace Day8.Launcher.App
                 brand.Children.Add(new TextBlock { Text = "Day", FontSize = 30, FontWeight = FontWeight.Bold, Foreground = Fg });
                 brand.Children.Add(new TextBlock { Text = "8", FontSize = 30, FontWeight = FontWeight.Bold, Foreground = Accent });
             }
-            brand.Children.Add(new TextBlock { Text = "  Launcher", FontSize = 16, Foreground = Muted, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) });
+            _brandWord = new TextBlock { Text = "  Launcher", FontSize = 16, Foreground = Muted, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) };
+            brand.Children.Add(_brandWord);
 
-            var refresh = new Button { Content = "Refresh" };
+            var refresh = _refresh = new Button { Content = "Refresh" };
+            ToolTip.SetTip(refresh, "Refresh the server list");
             refresh.Click += async (_, __) => await Refresh();
 
             var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(36, 0, 0, 0) };
-            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("resources", "Resources"), ("settings", "Settings") })
+            foreach (var (key, label) in new[] { ("home", "Home"), ("servers", "Servers"), ("myservers", "My Servers"), ("solo", "Singleplayer"), ("worldgen", "World generator"), ("resources", "Resources"), ("settings", "Settings") })
             {
                 var b = new Button { Content = label, Tag = key, FontFamily = Heading, FontSize = 16, FontWeight = FontWeight.SemiBold, Background = Brushes.Transparent, Padding = new Thickness(14, 8), CornerRadius = new CornerRadius(0), BorderThickness = new Thickness(0, 0, 0, 2) };
                 b.Click += (_, __) => Navigate(key);
@@ -161,19 +164,53 @@ namespace Day8.Launcher.App
             }
             brand.Children.Add(nav);
 
-            var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            // The status line gives way first when the window is narrow; an update that waits, Refresh and the account always stay in view.
+            var right = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
             _updateButton.Click += (_, __) =>
             {
                 // A fresh start runs the update window, which installs the new version before anything else.
                 SelfUpdate.Restart(Environment.GetCommandLineArgs().Skip(1).ToArray());
                 Environment.Exit(0);
             };
-            right.Children.Add(_updateButton); right.Children.Add(_setupStatus); right.Children.Add(refresh);
+            _setupStatus.HorizontalAlignment = HorizontalAlignment.Right;
+            right.Children.Add(_setupStatus);
+            var stays = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            stays.Children.Add(_updateButton); stays.Children.Add(refresh); stays.Children.Add(_accountSlot);
+            Grid.SetColumn(stays, 1); right.Children.Add(stays);
 
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
             g.Children.Add(brand);
             Grid.SetColumn(right, 1); g.Children.Add(right);
-            return new Border { Child = g, Padding = new Thickness(20, 12), BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
+            (_brand, _nav, _stays) = (brand, nav, stays);
+            var bar = new Border { Child = g, Padding = new Thickness(20, 12), BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1) };
+            bar.SizeChanged += (_, e) => { if (e.WidthChanged) { _barWidth = e.NewSize.Width; FitHeader(); } };
+            return bar;
+        }
+
+        private StackPanel _brand, _nav, _stays;
+        private TextBlock _brandWord;
+        private Button _refresh;
+        private double _barWidth;
+        private int _headerFit;      // 0: everything as it is, 1: closer together, 2: small
+
+        /// <summary>Keeps every tab, Refresh and the account button in view: in a narrower window they stand closer together, then get smaller.</summary>
+        private void FitHeader()
+        {
+            if (_barWidth <= 0 || _stays == null) return;
+            for (int fit = 0; fit <= 2; fit++)
+            {
+                _headerFit = fit;
+                _brandWord.IsVisible = fit == 0;
+                _nav.Spacing = fit == 0 ? 4 : 0;
+                _nav.Margin = new Thickness(fit == 0 ? 36 : 14, 0, 0, 0);
+                foreach (var b in _navButtons) { b.Padding = new Thickness(fit == 0 ? 14 : fit == 1 ? 9 : 6, 8); b.FontSize = fit == 2 ? 14 : 16; }
+                _refresh.Content = fit == 0 ? "Refresh" : new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse("M 13.2 8 A 5.2 5.2 0 1 1 11.2 3.9 M 11.7 0.7 L 11.4 4.2 L 7.9 3.9"), Stroke = Fg, StrokeThickness = 1.6, Width = 16, Height = 16 };
+                FitAccount();
+                if (fit == 2) return;
+                var any = new Size(double.PositiveInfinity, double.PositiveInfinity);
+                _brand.InvalidateMeasure(); _stays.InvalidateMeasure(); _brand.Measure(any); _stays.Measure(any);
+                if (_brand.DesiredSize.Width + _stays.DesiredSize.Width + 16 <= _barWidth - 40) return;
+            }
         }
 
         private Control BuildBrowser()
@@ -607,13 +644,15 @@ namespace Day8.Launcher.App
 
         private void Navigate(string view)
         {
+            if (view != "myservers") { _probeLoop?.Cancel(); _probeLoop = null; }
             _view = view;
             if (view == "settings") { _settingsView = BuildSettings(); _main.Content = _settingsView; }
             else if (view == "servers") _main.Content = _browserView;
             else if (view == "solo") _main.Content = BuildSingleplayer();
             else if (view == "worldgen") _main.Content = BuildWorldGen();
             else if (view == "resources") _main.Content = BuildResources();
-            else { BuildHome(); _main.Content = _homeView; }
+            else if (view == "myservers" && SignedIn) _main.Content = BuildMyServers();
+            else { _view = view = "home"; BuildHome(); _main.Content = _homeView; }
             foreach (var b in _navButtons)
             {
                 var on = (string)b.Tag == view;
