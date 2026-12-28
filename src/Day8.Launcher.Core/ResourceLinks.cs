@@ -22,7 +22,7 @@ namespace Day8.Launcher
         {
             ("Day8 Addons", "Free resources: map, minimap, doors, sitting, crops and more", 14618),
             ("Outpost Roleplay", "A roleplay game mode for Day8", 14633),
-            ("Day8", "The launcher and everything about Day8", 8998),
+            ("Day8", "The launcher and everything about Day8", 956),
         };
     }
 }
