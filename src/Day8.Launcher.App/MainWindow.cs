@@ -958,6 +958,7 @@ namespace Day8.Launcher.App
                 ShowBrowser();
                 if (oldChannel != SelfUpdate.NormalizeChannel(_settings.UpdateChannel))
                 {
+                    ShowAccount();   // Sign in is offered on the development channel only
                     // Another channel: what the button offered belongs to the old one; look at the new one right away.
                     _updateButton.IsVisible = false;
                     SetStatus($"Checking the {_settings.UpdateChannel} channel for a newer launcher...", busyIndicator: true);

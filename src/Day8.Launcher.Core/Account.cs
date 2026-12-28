@@ -116,8 +116,9 @@ namespace Day8.Launcher
 
         [StructLayout(LayoutKind.Sequential)]
         private struct Blob { public int Size; public IntPtr Data; }
+        // No description is passed (it is optional): a C# string would go as an 8-bit string where Windows reads a UTF-16 one.
         [DllImport("crypt32.dll", SetLastError = true)]
-        private static extern bool CryptProtectData(ref Blob input, string desc, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, ref Blob output);
+        private static extern bool CryptProtectData(ref Blob input, IntPtr desc, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, ref Blob output);
         [DllImport("crypt32.dll", SetLastError = true)]
         private static extern bool CryptUnprotectData(ref Blob input, IntPtr desc, IntPtr entropy, IntPtr reserved, IntPtr prompt, int flags, ref Blob output);
         [DllImport("kernel32.dll")]
@@ -132,7 +133,7 @@ namespace Day8.Launcher
             {
                 Marshal.Copy(data, 0, input.Data, data.Length);
                 const int uiForbidden = 0x1;
-                var ok = protect ? CryptProtectData(ref input, "Day8 Launcher", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, uiForbidden, ref output)
+                var ok = protect ? CryptProtectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, uiForbidden, ref output)
                                  : CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, uiForbidden, ref output);
                 if (!ok) throw new CryptographicException("DPAPI " + Marshal.GetLastWin32Error());
                 var r = new byte[output.Size];
@@ -168,6 +169,12 @@ namespace Day8.Launcher
                 return serverListUrl.Substring(0, serverListUrl.Length - servers.Length);
             return DefaultSite;
         }
+
+        /// <summary>
+        /// Whether the header offers Sign in: on the development channel only, until signing in has been tried on Windows and with
+        /// real browsers. Whoever is signed in already keeps the account button (and Sign out) on every channel.
+        /// </summary>
+        public static bool SignInOffered(string channel, bool signedIn) => signedIn || SelfUpdate.NormalizeChannel(channel) == "development";
 
         public static string B64u(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         public static string Challenge(string secret) => B64u(SHA256.HashData(Encoding.ASCII.GetBytes(secret)));

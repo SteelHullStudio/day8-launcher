@@ -44,7 +44,7 @@ namespace Day8.Launcher.App
                 // signed out on the site, not used for 90 days, or the account is banned
                 LauncherLog.Write("account: the site says this launcher is signed out");
                 AccountStore.Clear();
-                if (_token == token) { _token = null; _account = null; ShowAccount(); SetStatus("You were signed out. Press Sign in to sign in again."); }
+                if (_token == token) { _token = null; _account = null; ShowAccount(); SetStatus("You were signed out." + SignInAgain); }
             }
             catch (Exception e)
             {
@@ -66,6 +66,12 @@ namespace Day8.Launcher.App
                 row.Children.Add(cancel);
                 _accountSlot.Content = row;
             }
+            else if (!SignedIn && !AccountClient.SignInOffered(_settings.UpdateChannel, false))
+            {
+                // stable channel: no Sign in yet, the header is as it was before accounts
+                _accountText = null;
+                _accountSlot.Content = null;
+            }
             else if (!SignedIn)
             {
                 _accountText = null;
@@ -75,11 +81,15 @@ namespace Day8.Launcher.App
                 _accountSlot.Content = b;
             }
             else _accountSlot.Content = AccountButton();
+            _accountSlot.IsVisible = _accountSlot.Content != null;
             UpdateAccountNav();
             FitHeader();
         }
 
         private TextBlock _accountText;     // the name, or what it waits for
+
+        /// <summary>The second half of "You were signed out.": only where the header has a Sign in button.</summary>
+        private string SignInAgain => AccountClient.SignInOffered(_settings.UpdateChannel, false) ? " Press Sign in to sign in again." : "";
 
         private void FitAccount()
         {

@@ -236,7 +236,7 @@ namespace Day8.Launcher.App
                 LauncherLog.Write("account: the site says this launcher is signed out");
                 _token = null; _account = null; AccountStore.Clear();
                 ShowAccount();
-                SetStatus("You were signed out. Press Sign in to sign in again.");
+                SetStatus("You were signed out." + SignInAgain);
                 if (_view == "myservers") Navigate("home");
             }
             catch (Exception e)

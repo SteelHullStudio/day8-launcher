@@ -20,8 +20,8 @@ namespace Day8.Launcher
         /// <summary>The official pages on Nexus, in the order they are shown.</summary>
         public static readonly IReadOnlyList<(string Name, string What, int Id)> Official = new[]
         {
-            ("Day8 Addons", "Free resources: map, minimap, doors, sitting, crops and more", 14618),
-            ("Outpost Roleplay", "A roleplay game mode for Day8", 14633),
+            ("Day8 Addons", "Free resources: map, minimap, doors, sitting, crops and more", 3126),
+            ("Outpost Roleplay", "A roleplay game mode for Day8", 2717),
             ("Day8", "The launcher and everything about Day8", 956),
         };
     }
