@@ -206,9 +206,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $out = Join-Path $env:RUNNER_TEMP 'windows-check'; New-Item -ItemType Directory -Force $out | Out-Null
-          $t = Join-Path $env:RUNNER_TEMP 'dpapi'; New-Item -ItemType Directory -Force $t | Out-Null
+          # Not named dpapi: its own dpapi.dll would then be loaded where Windows needs the system's DPAPI.dll (error 127).
+          $t = Join-Path $env:RUNNER_TEMP 'keep-sign-in'; New-Item -ItemType Directory -Force $t | Out-Null
           $core = Join-Path $env:GITHUB_WORKSPACE 'src\Day8.Launcher.Core\Day8.Launcher.Core.csproj'
-          Set-Content (Join-Path $t 'dpapi.csproj') @"
+          Set-Content (Join-Path $t 'keep-sign-in.csproj') @"
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
               <OutputType>Exe</OutputType>
