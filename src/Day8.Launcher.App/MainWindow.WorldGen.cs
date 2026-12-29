@@ -193,11 +193,13 @@ namespace Day8.Launcher.App
             adv.Children.Add(share);
             if (shown.Count == 0)
                 adv.Children.Add(new TextBlock { Text = "The game's own generator takes a seed and a size. Land, towns and railway settings appear here when a pack that offers them (d8-world, d8-rails) is switched on.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+            // d8-world's settings show the defaults of the map of the chosen start: the map Make world sends (Classic is 'vanilla')
+            var map = data.Presets.FirstOrDefault(p => p.Id == _wgPreset)?.LuaPreset ?? "vanilla";
             foreach (var group in shown.GroupBy(o => o.Group ?? "More"))
             {
                 adv.Children.Add(new TextBlock { Text = group.Key, FontWeight = FontWeight.SemiBold, Foreground = Fg });
                 var row = new WrapPanel { Orientation = Orientation.Horizontal };
-                foreach (var o in group) row.Children.Add(Field(o.Label, OptionControl(o, ShowCode)));
+                foreach (var o in group) row.Children.Add(Field(o.Label, OptionControl(o, ShowCode, map)));
                 adv.Children.Add(row);
             }
             left.Children.Add(new Expander { Header = "Advanced", Content = adv, HorizontalAlignment = HorizontalAlignment.Stretch });
@@ -237,9 +239,9 @@ namespace Day8.Launcher.App
             return g;
         }
 
-        private Control OptionControl(WorldOption o, Action changed)
+        private Control OptionControl(WorldOption o, Action changed, string map = null)
         {
-            var value = _wgOptions.TryGetValue(o.Id, out var v) ? v : o.Default;
+            var value = _wgOptions.TryGetValue(o.Id, out var v) ? v : o.DefaultFor(map);
             Control c;
             if (o.Kind == "switch")
             {
@@ -249,8 +251,14 @@ namespace Day8.Launcher.App
             }
             else if (o.Kind == "number")
             {
-                var n = new NumericUpDown { Value = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0, Minimum = (decimal)(o.Min ?? Math.Min(0, (double)d)), Maximum = (decimal)(o.Max ?? Math.Max(100, Math.Abs((double)d) * 10)), Increment = (o.Max ?? 100) <= 1 ? 0.05m : 1m, Width = 140 };
-                n.ValueChanged += (_, __) => { _wgOptions[o.Id] = (n.Value ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture); changed(); };
+                // Without a value the map leaves it to the game or to the size of the world: the box stays empty until it is filled in.
+                var has = decimal.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d);
+                var n = new NumericUpDown { Value = has ? d : (decimal?)null, Watermark = has ? null : "automatic", Minimum = (decimal)(o.Min ?? Math.Min(0, (double)d)), Maximum = (decimal)(o.Max ?? Math.Max(100, Math.Abs((double)d) * 10)), Increment = (o.Max ?? 100) <= 1 ? 0.05m : 1m, Width = 140 };
+                n.ValueChanged += (_, __) =>
+                {
+                    if (n.Value is decimal x) _wgOptions[o.Id] = x.ToString(System.Globalization.CultureInfo.InvariantCulture); else _wgOptions.Remove(o.Id);
+                    changed();
+                };
                 c = n;
             }
             else if (o.Kind == "text")

@@ -49,6 +49,14 @@ namespace Day8.Launcher
         [JsonPropertyName("advanced")] public bool Advanced { get; set; }
         [JsonPropertyName("needs")] public string Needs { get; set; }
         [JsonPropertyName("lua")] public string Lua { get; set; }
+        /// <summary>
+        /// d8-world's own settings: the default of each of its maps (by preset name, as text; null where that map leaves it
+        /// to the game or to the size of the world). The page shows the one of the map that is chosen.
+        /// </summary>
+        [JsonIgnore] public Dictionary<string, string> Defaults { get; set; }
+
+        /// <summary>What the page shows for this setting while that d8-world map is chosen: its own default, else <see cref="Default"/>.</summary>
+        public string DefaultFor(string map) => Defaults != null && map != null && Defaults.TryGetValue(map, out var d) ? d : Default;
     }
 
     /// <summary>
@@ -141,9 +149,13 @@ namespace Day8.Launcher
             return d;
         }
 
+        /// <summary>d8-world's own map when nothing else is chosen (Config.Preset in its config.default.lua).</summary>
+        public const string DefaultMap = "heartland";
+
         /// <summary>
-        /// The options of d8-world (its own list, d8-world-options.json, as the World generator session writes it) as settings of
-        /// the page, shown when d8-world is on. Lists (mountains, towns.allow.*) are not offered on the page yet.
+        /// The options of d8-world (its own list, d8-world-options.json, made by its tools/settings.lua) as settings of the page,
+        /// shown when d8-world is on, with the default of each of its maps. Lists (mountains, towns.allow.*) are not offered on
+        /// the page yet.
         /// </summary>
         public static List<WorldOption> D8WorldOptions(string json)
         {
@@ -154,13 +166,15 @@ namespace Day8.Launcher
                 var path = o.GetProperty("path").GetString();
                 var kind = o.GetProperty("kind").GetString();
                 if (kind != "number" && kind != "choice" && kind != "yes") continue;
-                string def = null;
-                if (o.TryGetProperty("default", out var dv) && dv.ValueKind == JsonValueKind.Object && dv.TryGetProperty("green-island", out var gi) && gi.ValueKind != JsonValueKind.Null)
-                    def = gi.ValueKind == JsonValueKind.String ? gi.GetString() : gi.GetRawText();
+                var defaults = new Dictionary<string, string>();
+                if (o.TryGetProperty("default", out var dv) && dv.ValueKind == JsonValueKind.Object)
+                    foreach (var m in dv.EnumerateObject())
+                        defaults[m.Name] = m.Value.ValueKind == JsonValueKind.Null ? null : m.Value.ValueKind == JsonValueKind.String ? m.Value.GetString() : m.Value.GetRawText();
+                defaults.TryGetValue(DefaultMap, out var def);
                 var parts = path.Split('.');
                 var w = new WorldOption
                 {
-                    Id = path, Lua = path, Needs = "d8-world", Kind = kind == "yes" ? "switch" : kind, Default = def,
+                    Id = path, Lua = path, Needs = "d8-world", Kind = kind == "yes" ? "switch" : kind, Default = def, Defaults = defaults,
                     Group = char.ToUpperInvariant(parts[0][0]) + parts[0].Substring(1),
                     Label = string.Join(" ", parts.Skip(1)).Replace('_', ' ') is string l && l.Length > 0 ? char.ToUpperInvariant(l[0]) + l.Substring(1) : parts[0],
                     Help = o.TryGetProperty("text", out var t) ? t.GetString() : null,
@@ -571,8 +585,6 @@ namespace Day8.Launcher
             if (Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any()) Directory.Delete(parent);
         }
 
-        /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as
-        /// resources only the packs that are switched on (nothing else of the player's resources).</summary>
         /// <summary>
         /// The line under the size when a drawn map is chosen for a world of another size: the map would not fit, so the
         /// world is not made. Null when it fits (a start without its own size fits every size).
@@ -639,6 +651,8 @@ namespace Day8.Launcher
             return null;
         }
 
+        /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as
+        /// resources only the packs that are switched on (nothing else of the player's resources).</summary>
         public static LocalServerOptions MakeOptions(string seed, int size, IEnumerable<string> packs, IEnumerable<string> resourceLines = null) => new LocalServerOptions
         {
             ResourceLines = (resourceLines ?? Enumerable.Empty<string>()).ToList(),
