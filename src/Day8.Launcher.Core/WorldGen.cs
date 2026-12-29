@@ -23,6 +23,8 @@ namespace Day8.Launcher
         [JsonPropertyName("needs")] public List<string> Needs { get; set; } = new List<string>();
         /// <summary>The preset's name inside d8-world (presets/*.lua); empty for the game's own generator.</summary>
         [JsonPropertyName("luaPreset")] public string LuaPreset { get; set; }
+        /// <summary>The world size a drawn map is made for (its size in d8-world's presets/*.lua); none means any size.</summary>
+        [JsonPropertyName("size")] public int? Size { get; set; }
         /// <summary>A start a pack adds (world_generator presets): the pack's folder and the Config fields it sets.</summary>
         [JsonIgnore] public string PackFolder { get; set; }
         [JsonIgnore] public Dictionary<string, string> PackSet { get; set; }
@@ -61,6 +63,8 @@ namespace Day8.Launcher
         [JsonPropertyName("what")] public string What { get; set; }
         /// <summary>Its page on Nexus Mods; none means it is not public yet.</summary>
         [JsonPropertyName("nexus")] public int? Nexus { get; set; }
+        /// <summary>Its source on GitHub (an https page on github.com only), the button after Nexus.</summary>
+        [JsonPropertyName("github")] public string GitHub { get; set; }
         [JsonPropertyName("minVersion")] public string MinVersion { get; set; }
         /// <summary>"prefabs": any resource with prefabs in it is this pack, whatever its name.</summary>
         [JsonPropertyName("kind")] public string Kind { get; set; }
@@ -569,6 +573,72 @@ namespace Day8.Launcher
 
         /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as
         /// resources only the packs that are switched on (nothing else of the player's resources).</summary>
+        /// <summary>
+        /// The line under the size when a drawn map is chosen for a world of another size: the map would not fit, so the
+        /// world is not made. Null when it fits (a start without its own size fits every size).
+        /// </summary>
+        public static string SizeMismatch(WorldPreset p, int size) =>
+            p?.Size is int want && want != size
+                ? $"{p.Name} is a drawn map of {want / 1024} km: pick {want / 1024} km ({want}) as the size. It does not fit a world of {size / 1024} km."
+                : null;
+
+        /// <summary>
+        /// The line under the starts when the chosen one needs a pack that is not switched on: without it that start is not
+        /// made and the game makes its own world, so the world is not made. Null when everything it needs is on.
+        /// </summary>
+        public static string NeedsOff(WorldPreset p, IEnumerable<string> packsOn, IEnumerable<PackCheck> packs)
+        {
+            if (p?.Needs == null) return null;
+            bool Same(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
+            var off = p.Needs.Where(n => !(packsOn ?? Enumerable.Empty<string>()).Any(o => Same(o, n))).ToList();
+            if (off.Count == 0) return null;
+            var gone = off.Where(n => !(packs ?? Enumerable.Empty<PackCheck>()).Any(c => Same(c.Pack.Id, n) && c.State == PackState.Found)).ToList();
+            if (gone.Count > 0)
+                return $"{p.Name} needs {string.Join(" and ", gone)}, which {(gone.Count == 1 ? "is" : "are")} not in your resources folder: get {(gone.Count == 1 ? "it" : "them")}, or choose another start.";
+            return $"{p.Name} needs {string.Join(" and ", off)} switched on: switch {(off.Count == 1 ? "it" : "them")} on under Packs and add-ons, or choose another start.";
+        }
+
+        /// <summary>
+        /// The line above the starts while d8-world cannot be used: what it is and where to get it (the buttons of its card go
+        /// with it). Null when it is there and found.
+        /// </summary>
+        public static string D8WorldHint(PackCheck c)
+        {
+            if (c == null || c.State == PackState.Found) return null;
+            if (c.State == PackState.NotFound)
+                return "The other starts need d8-world, a free resource that shapes the land, the water, the coast and how far you can go: get it, unzip it into your resources folder and press Check again.";
+            var why = string.IsNullOrEmpty(c.Line) ? "it could not be read" : char.ToLowerInvariant(c.Line[0]) + c.Line.Substring(1);
+            return "d8-world is in your resources folder but cannot be used (" + why + "). " + c.State switch
+            {
+                PackState.TooOld => "Get the newest one, unzip it over the old folder and press Check again.",
+                PackState.NeedsOther => "Put what it needs in the resources folder too and press Check again.",
+                _ => "Get it again, unzip it over the old folder and press Check again.",
+            };
+        }
+
+        /// <summary>A pack's GitHub page when it is one (https on github.com), else null.</summary>
+        public static string GitHubPage(GenPack p) =>
+            p?.GitHub != null && ResourceDirectory.SafeLink(p.GitHub) && Uri.TryCreate(p.GitHub, UriKind.Absolute, out var u) && u.Host == "github.com" ? p.GitHub : null;
+
+        /// <summary>
+        /// The map picture a pack has for one of its starts: presets/&lt;name&gt;.png or .jpg in its folder, beside the
+        /// preset's Lua file, at most 8 MB. Null when it has none.
+        /// </summary>
+        public static string PresetPictureFile(string packDir, string luaPreset)
+        {
+            if (string.IsNullOrEmpty(packDir) || luaPreset == null || !Regex.IsMatch(luaPreset, "^[A-Za-z0-9_-]{1,40}$")) return null;
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg" })
+            {
+                try
+                {
+                    var f = new FileInfo(Path.Combine(packDir, "presets", luaPreset + ext));
+                    if (f.Exists && f.Length > 0 && f.Length <= 8 * 1024 * 1024) return f.FullName;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         public static LocalServerOptions MakeOptions(string seed, int size, IEnumerable<string> packs, IEnumerable<string> resourceLines = null) => new LocalServerOptions
         {
             ResourceLines = (resourceLines ?? Enumerable.Empty<string>()).ToList(),

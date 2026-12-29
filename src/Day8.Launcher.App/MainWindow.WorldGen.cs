@@ -81,18 +81,30 @@ namespace Day8.Launcher.App
 
             // 1. Start from
             left.Children.Add(Heading2("Start from"));
+            // d8-world not there (yet): one line on what it is and where to get it, with the buttons of its card
+            var d8 = packs.FirstOrDefault(c => c.Pack.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase));
+            if (WorldGen.D8WorldHint(d8) is string hint)
+            {
+                var hintRow = new StackPanel { Spacing = 6 };
+                hintRow.Children.Add(new TextBlock { Text = hint, Foreground = d8.State == PackState.NotFound ? Muted : Warn, FontSize = 12, TextWrapping = TextWrapping.Wrap });
+                var getIt = GetButtons(d8.Pack);
+                if (getIt.Children.Count > 0) hintRow.Children.Add(getIt);
+                left.Children.Add(hintRow);
+            }
             var presets = new WrapPanel { Orientation = Orientation.Horizontal };
             foreach (var p in allPresets)
             {
                 var missing = p.Needs.Where(n => !packs.Any(c => c.Pack.Id.Equals(n, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)).ToList();
                 var on = _wgPreset == p.Id;
                 var body = new StackPanel { Spacing = 4, Width = 196 };
-                body.Children.Add(PresetPicture(p.Id) is Bitmap pic
+                body.Children.Add(PresetPicture(p, packs) is Bitmap pic
                     ? new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) }
                     : new Border { Height = 110, Background = Brush.Parse("#0d0a08"), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 0, 4),
                                    Child = new TextBlock { Text = p.PackFolder != null ? "A start from the pack in " + p.PackFolder : "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
                 body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
+                if (p.Size is int drawnFor) body.Children.Add(new TextBlock { Text = $"Map of {drawnFor / 1024} km ({drawnFor})", Foreground = Fg, FontSize = 11 });
+                else if (p.LuaPreset != null) body.Children.Add(new TextBlock { Text = "Any size", Foreground = Muted, FontSize = 11 });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
                 var b = new Button
                 {
@@ -104,12 +116,19 @@ namespace Day8.Launcher.App
                 b.Click += (_, __) =>
                 {
                     _wgPreset = id;
-                    foreach (var n in allPresets.First(x => x.Id == id).Needs) SwitchPack(packs, n, true);
+                    var chosen = allPresets.First(x => x.Id == id);
+                    foreach (var n in chosen.Needs) SwitchPack(packs, n, true);
+                    if (chosen.Size is int fixedSize && data.Sizes.Contains(fixedSize)) _wgSize = fixedSize;   // a drawn map has one size
                     Navigate("worldgen");
                 };
                 presets.Children.Add(b);
             }
             left.Children.Add(presets);
+            // the chosen start needs a pack that is switched off: say so (Make world does not start it)
+            var needsOff = new TextBlock { Foreground = Warn, FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+            void ShowNeedsOff() { needsOff.Text = WorldGen.NeedsOff(allPresets.FirstOrDefault(x => x.Id == _wgPreset), _wgPacksOn, packs); needsOff.IsVisible = needsOff.Text != null; }
+            ShowNeedsOff();
+            left.Children.Add(needsOff);
 
             // Seed, size
             var seed = new TextBox { Text = _wgSeed, Width = 200, Watermark = "Seed" };
@@ -123,7 +142,11 @@ namespace Day8.Launcher.App
             foreach (var z in data.Sizes) size.Items.Add(SizeText(z));
             size.SelectedIndex = Math.Max(0, data.Sizes.IndexOf(_wgSize));
             var sizeHint = new TextBlock { Text = SizeHint(_wgSize), Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-            size.SelectionChanged += (_, __) => { if (size.SelectedIndex >= 0) { _wgSize = data.Sizes[size.SelectedIndex]; sizeHint.Text = SizeHint(_wgSize); sizeHint.Foreground = _wgSize >= 12288 ? Warn : Muted; ShowCode(); } };
+            var chosenPreset = allPresets.FirstOrDefault(x => x.Id == _wgPreset);
+            var sizeWrong = new TextBlock { Foreground = Warn, FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+            void ShowSizeWrong() { sizeWrong.Text = WorldGen.SizeMismatch(chosenPreset, _wgSize); sizeWrong.IsVisible = sizeWrong.Text != null; }
+            ShowSizeWrong();
+            size.SelectionChanged += (_, __) => { if (size.SelectedIndex >= 0) { _wgSize = data.Sizes[size.SelectedIndex]; sizeHint.Text = SizeHint(_wgSize); sizeHint.Foreground = _wgSize >= 12288 ? Warn : Muted; ShowSizeWrong(); ShowCode(); } };
             if (_wgSize >= 12288) sizeHint.Foreground = Warn;
             Control Field(string label, Control c) => new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 14, 6), Children = { new TextBlock { Text = label, Foreground = Muted, FontSize = 12 }, c } };
             left.Children.Add(new WrapPanel
@@ -132,6 +155,7 @@ namespace Day8.Launcher.App
                 Children = { Field("Seed", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { seed, dice } }), Field("Size", size) },
             });
             left.Children.Add(sizeHint);
+            left.Children.Add(sizeWrong);
 
             // Make world
             var make = new Button { Content = "Make world", Background = Accent, Foreground = Brushes.White, FontWeight = FontWeight.SemiBold, FontSize = 16, Padding = new Thickness(22, 10), IsEnabled = !_busy, Tag = "play" };
@@ -195,7 +219,8 @@ namespace Day8.Launcher.App
             var pathText = new TextBlock { Text = ShortPath(resPath), Foreground = Fg, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 420 };
             ToolTip.SetTip(pathText, resPath);
             left.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = "Resources folder:", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center }, pathText, copyPath } });
-            foreach (var c in packs) left.Children.Add(PackCard(c, packs, ShowCode));
+            void PacksChanged() { ShowCode(); ShowNeedsOff(); }
+            foreach (var c in packs) left.Children.Add(PackCard(c, packs, PacksChanged));
             var check = new Button { Content = "Check again" };
             check.Click += (_, __) => { Navigate("worldgen"); SetStatus("Resources folder read again."); };
             var openRes = new Button { Content = "Open the resources folder" };
@@ -292,12 +317,8 @@ namespace Day8.Launcher.App
             if (settings.Children.Count > 0) text.Children.Add(settings);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-            if (p.Nexus is int id)
-            {
-                var get = new Button { Content = "Get it on Nexus" };
-                get.Click += (_, __) => OpenUrl(ResourceLinks.Nexus(id));
-                buttons.Children.Add(get);
-            }
+            var get = GetButtons(p);
+            if (get.Children.Count > 0) buttons.Children.Add(get);
             else if (!ok && c.Info == null) buttons.Children.Add(new TextBlock { Text = "Not public yet", Foreground = Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             var open = new Button { Content = "Open the folder" };
             var dir = c.Dir ?? LocalServer.ResourcesDir();
@@ -308,6 +329,26 @@ namespace Day8.Launcher.App
             g.Children.Add(text);
             Grid.SetColumn(sw, 1); g.Children.Add(sw);
             return Card(g);
+        }
+
+        /// <summary>Where to get a pack: its page on Nexus first, its GitHub page second. Links only: the launcher never downloads it.</summary>
+        private StackPanel GetButtons(GenPack p)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            if (p?.Nexus is int id)
+            {
+                var nexus = new Button { Content = "Get it on Nexus" };
+                nexus.Click += (_, __) => OpenUrl(ResourceLinks.Nexus(id));
+                row.Children.Add(nexus);
+            }
+            if (WorldGen.GitHubPage(p) is string page)
+            {
+                var github = new Button { Content = "GitHub" };
+                ToolTip.SetTip(github, page);
+                github.Click += (_, __) => OpenUrl(page);
+                row.Children.Add(github);
+            }
+            return row;
         }
 
         private Control WorldView(List<MadeWorld> made)
@@ -441,8 +482,26 @@ namespace Day8.Launcher.App
 
         private static readonly Dictionary<string, Bitmap> _presetPictures = new Dictionary<string, Bitmap>();
 
-        /// <summary>The picture of a preset card (Assets/presets/&lt;id&gt;.png, made from a real map), or null.</summary>
-        private static Bitmap PresetPicture(string id)
+        /// <summary>
+        /// The picture of a preset card: the launcher's own (Assets/presets/&lt;id&gt;.png, made from a real map), else the map
+        /// picture d8-world has beside the preset (presets/&lt;name&gt;.png or .jpg), else null.
+        /// </summary>
+        private static Bitmap PresetPicture(WorldPreset p, List<PackCheck> packs)
+        {
+            var own = EmbeddedPresetPicture(p.Id);
+            if (own != null || p.LuaPreset == null) return own;
+            var d8 = packs.FirstOrDefault(c => c.Pack.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found);
+            var file = WorldGen.PresetPictureFile(d8?.Dir, p.LuaPreset);
+            if (file == null) return null;
+            string key;
+            try { key = file + "|" + File.GetLastWriteTimeUtc(file).Ticks; } catch { return null; }
+            if (_presetPictures.TryGetValue(key, out var b)) return b;
+            try { using var s = File.OpenRead(file); b = Bitmap.DecodeToWidth(s, 392); }   // twice the card's width, never the full picture
+            catch { b = null; }
+            return _presetPictures[key] = b;
+        }
+
+        private static Bitmap EmbeddedPresetPicture(string id)
         {
             if (_presetPictures.TryGetValue(id, out var b)) return b;
             try
@@ -498,6 +557,12 @@ namespace Day8.Launcher.App
         private async Task MakeWorld()
         {
             if (_busy) return;
+            // What is made must be the chosen start: a drawn map only in the size it is drawn for, and every pack it needs
+            // switched on (without it that start is left out and the game makes its own world).
+            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
+            var allPresets = WorldGen.Data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
+            var chosenStart = allPresets.FirstOrDefault(p => p.Id == _wgPreset);
+            if ((WorldGen.SizeMismatch(chosenStart, _wgSize) ?? WorldGen.NeedsOff(chosenStart, _wgPacksOn, packs)) is string wrongStart) { SetStatus(wrongStart, warn: true); return; }
             _game = await Task.Run(() => _settings.Detect());
             if (_game.GameExe == null || (!GameInstall.IsWindows && _game.ProtonPath == null))
             {
@@ -508,7 +573,6 @@ namespace Day8.Launcher.App
             if (!_game.PrefixReady) { SetStatus(GameInstall.PrefixProblem, warn: true); return; }
             if (LocalServer.Running() != null) { SetStatus("Your own world's server still runs: stop it on the Singleplayer page first.", warn: true); return; }
             if (GameStarter.AlreadyRunning()) { SetStatus("7 Days to Die is running: close it first, the world is made with the same game files.", warn: true); return; }
-            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
             // d8-world on: its one day8.cfg line, with the preset of the card and only what was changed under Advanced.
             var lines = new List<string>();
             if (_wgPacksOn.Contains("d8-world"))
@@ -517,7 +581,6 @@ namespace Day8.Launcher.App
                 lines.Add(WorldGen.D8WorldLine(preset, _wgOptions, WorldGen.Data.Options));
             }
             // every other pack that is on: its switch, the start it adds when that one is chosen, and its changed settings
-            var allPresets = WorldGen.Data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
             lines.AddRange(WorldGen.PackLines(packs.Where(c => _wgPacksOn.Contains(c.Pack.Id) && !c.Pack.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase)), _wgOptions, allPresets.FirstOrDefault(p => p.Id == _wgPreset)));
             var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null), lines);
             _wgSteps.Clear();

@@ -1,12 +1,15 @@
 {
   "presets": [
     { "id": "classic", "name": "Classic", "what": "The game's own generator, the same world as its own menu makes for this seed and size.", "needs": [] },
-    { "id": "green-island", "name": "Green island", "what": "One green island in the sea, a dangerous edge, no snow or desert.", "needs": [ "d8-world" ], "luaPreset": "green-island" }
+    { "id": "heartland", "name": "Heartland", "what": "Green land with mountains, lakes and rivers, and wasteland all round whose outer half is deadly. A new Day8 server starts with it.", "needs": [ "d8-world" ], "luaPreset": "heartland" },
+    { "id": "green-island", "name": "Green island", "what": "One green island in the sea, a dangerous edge, no snow or desert.", "needs": [ "d8-world" ], "luaPreset": "green-island" },
+    { "id": "greatlake", "name": "Great lake", "what": "Day8's own drawn map with a capital, towns and highways, and a railway when d8-rails is on: the same land for everybody.", "needs": [ "d8-world" ], "luaPreset": "greatlake", "size": 12288 },
+    { "id": "example", "name": "Example map", "what": "A small drawn map to make your own from: a lake with a river, a mountain, five towns and roads.", "needs": [ "d8-world" ], "luaPreset": "example", "size": 6144 }
   ],
   "sizes": [ 4096, 6144, 8192, 10240, 12288 ],
   "options": [],
   "packs": [
-    { "id": "d8-world", "name": "d8-world", "what": "Shapes the world it makes: an island, the biomes, the coast and how far you can go.", "minVersion": "0.1.0" },
+    { "id": "d8-world", "name": "d8-world", "what": "Shapes the world it makes: an island, the biomes, the coast and how far you can go.", "minVersion": "0.1.0", "nexus": 3123, "github": "https://github.com/SteelHullStudio/d8-world" },
     { "id": "d8-rails", "name": "d8-rails", "what": "Lays a railway through the world, with towns along the line. This comes with d8-rails 0.2.0; older versions only have the track you build yourself.", "minVersion": "0.2.0", "switch": "World.Enabled", "group": "railway", "nexus": 3126 },
     { "id": "prefab-pack", "kind": "prefabs", "what": "More places to find: buildings and points of interest for towns and the wilderness.", "hiddenUntilFound": true }
   ]
