@@ -1,0 +1,258 @@
+# Runs the Windows launcher of one Build run on a GitHub Windows machine (it has a desktop). By hand only:
+#   gh workflow run windows-check.yml -f run_id=<number of the Build run>
+# 1. The old launcher (0.6.28, from day8.steelhullstudio.nl) starts from an empty profile and updates itself to the build's
+#    file. The update list comes from 127.0.0.1 and every other address goes to a port where nothing listens, so the live
+#    channels are not touched and nothing else is downloaded.
+# 2. The new launcher starts again: still running after 20 seconds, with a picture of its window.
+# 3. Keeping the sign-in (DPAPI) once, with a made-up value, with the launcher's own code from the build's commit.
+# The pictures, the launcher log and the results are kept as an artifact.
+name: Windows check
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Number of the Build run whose Windows launcher is checked'
+        required: true
+      old_version:
+        description: 'The launcher that updates itself (from the site, or from its GitHub release once the site has a newer one)'
+        default: '0.6.28'
+      old_sha256:
+        description: 'SHA-256 of that old Windows launcher'
+        default: '0406d1e6cefd25d6c37d06f70dd33c23da988fbb96fee29480cade0fd254ccd7'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: The build to check
+        id: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUN -notmatch '^\d{1,20}$') { throw 'run_id must be the number of a Build run' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN" | ConvertFrom-Json
+          if ($run.name -ne 'Build' -or $run.conclusion -ne 'success') { throw "run $env:RUN is not a successful Build run ($($run.name), $($run.conclusion))" }
+          $dir = Join-Path $env:RUNNER_TEMP 'build'
+          gh run download $env:RUN -R $env:GITHUB_REPOSITORY -D $dir
+          if ($LASTEXITCODE) { throw 'the build could not be downloaded' }
+          $exe = (Get-ChildItem $dir -Recurse -Filter 'Day8Launcher-win-x64.exe' | Select-Object -First 1).FullName
+          $list = Get-ChildItem $dir -Recurse -Filter 'latest.json' | Select-Object -First 1 | Get-Content -Raw | ConvertFrom-Json
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha -ne $list.files.'app-win-x64'.sha256) { throw 'the Windows launcher does not match the checksum in its latest.json' }
+          if ($list.version -notmatch '^\d+\.\d+\.\d+$') { throw 'latest.json has no valid version' }
+          "exe=$exe", "sha256=$sha", "version=$($list.version)", "commit=$($run.head_sha)" | Add-Content $env:GITHUB_OUTPUT
+          Write-Host "Build run $env:RUN, commit $($run.head_sha): launcher $($list.version), $sha"
+
+      - name: The old launcher
+        id: old
+        shell: pwsh
+        env:
+          OLD_VERSION: ${{ inputs.old_version }}
+          OLD_SHA: ${{ inputs.old_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          if ($env:OLD_VERSION -notmatch '^\d+\.\d+\.\d+$' -or $env:OLD_SHA -notmatch '^[0-9a-f]{64}$') { throw 'old_version or old_sha256 is not valid' }
+          $file = Join-Path $env:RUNNER_TEMP 'old\Day8Launcher.exe'
+          New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
+          $from = 'https://day8.steelhullstudio.nl/downloads/launcher/Day8Launcher-win-x64.exe',
+                  "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:OLD_VERSION/Day8Launcher-win-x64.exe"
+          foreach ($url in $from) {
+            try { Invoke-WebRequest -UseBasicParsing $url -OutFile $file } catch { Write-Host "$url could not be downloaded: $($_.Exception.Message)"; continue }
+            if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -eq $env:OLD_SHA) {
+              Write-Host "Launcher $env:OLD_VERSION from $url"
+              "exe=$file" | Add-Content $env:GITHUB_OUTPUT
+              exit 0
+            }
+            Write-Host "$url is not launcher $env:OLD_VERSION (another checksum)"
+          }
+          throw "launcher $env:OLD_VERSION with that checksum was not found"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Update from the old launcher, then start the new one
+        shell: powershell
+        env:
+          OLD_EXE: ${{ steps.old.outputs.exe }}
+          OLD_VERSION: ${{ inputs.old_version }}
+          NEW_EXE: ${{ steps.build.outputs.exe }}
+          NEW_SHA: ${{ steps.build.outputs.sha256 }}
+          NEW_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          $out = Join-Path $env:RUNNER_TEMP 'windows-check'; New-Item -ItemType Directory -Force $out | Out-Null
+          $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Day8'
+          if (Test-Path $data) { throw "the profile is not empty: $data is already there" }
+          # Where install.ps1 puts the launcher.
+          $dir = Join-Path $data 'Launcher'; $exe = Join-Path $dir 'Day8Launcher.exe'; $log = Join-Path $data 'logs\launcher.log'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item $env:OLD_EXE $exe
+
+          # The update list on 127.0.0.1 offers the build's file, on both channels.
+          $srv = Join-Path $env:RUNNER_TEMP 'srv'; New-Item -ItemType Directory -Force $srv | Out-Null
+          Copy-Item $env:NEW_EXE (Join-Path $srv 'Day8Launcher-win-x64.exe')
+          $entry = @{ file = 'Day8Launcher-win-x64.exe'; sha256 = $env:NEW_SHA }
+          $list = @{ version = $env:NEW_VERSION; files = @{ 'app-win-x64' = $entry }; channels = @{ development = @{ version = $env:NEW_VERSION; files = @{ 'app-win-x64' = $entry } } } }
+          [IO.File]::WriteAllText((Join-Path $srv 'latest.json'), ($list | ConvertTo-Json -Depth 6))
+
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Shot {
+              [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+              [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+              [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+          }
+          '@
+          $results = New-Object System.Collections.Generic.List[string]
+          function Note([bool]$ok, [string]$text) { $line = $(if ($ok) { 'OK    ' } else { 'FAIL  ' }) + $text; $results.Add($line); Write-Host $line }
+          function Lines([string]$text) { if (Test-Path $log) { @(Select-String -LiteralPath $log -SimpleMatch $text).Count } else { 0 } }
+          function WaitFor([int]$seconds, [scriptblock]$test) { for ($i = 0; $i -lt $seconds; $i++) { if (& $test) { return $true }; Start-Sleep 1 }; return [bool](& $test) }
+          function Launchers { @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }) }
+          function StopLaunchers { foreach ($p in Launchers) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep 3 }
+          function Picture([string]$name) {
+            try {
+              $w = [Shot]::GetSystemMetrics(78); $h = [Shot]::GetSystemMetrics(79)
+              $bmp = New-Object System.Drawing.Bitmap -ArgumentList $w, $h
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen([Shot]::GetSystemMetrics(76), [Shot]::GetSystemMetrics(77), 0, 0, $bmp.Size); $g.Dispose()
+              $bmp.Save((Join-Path $out "$name-screen.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+              Write-Host "picture $name-screen.png, the whole screen (${w}x$h)"
+            } catch { Write-Host "no picture of the screen: $($_.Exception.Message)" }
+            foreach ($p in Launchers) {
+              try {
+                $hw = (Get-Process -Id $p.ProcessId).MainWindowHandle
+                if ($hw -eq [IntPtr]::Zero) { continue }
+                $r = New-Object 'Shot+Rect'; [void][Shot]::GetWindowRect($hw, [ref]$r)
+                $bmp = New-Object System.Drawing.Bitmap -ArgumentList ($r.Right - $r.Left), ($r.Bottom - $r.Top)
+                $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
+                [void][Shot]::PrintWindow($hw, $dc, 2)   # 2: the whole window, also a part that lies off the screen
+                $g.ReleaseHdc($dc); $g.Dispose()
+                $bmp.Save((Join-Path $out "$name-window.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+                Write-Host "picture $name-window.png, the window ($($r.Right - $r.Left)x$($r.Bottom - $r.Top) at $($r.Left),$($r.Top))"
+              } catch { Write-Host "no picture of the window: $($_.Exception.Message)" }
+            }
+          }
+
+          $http = Start-Process python -ArgumentList '-I', '-m', 'http.server', '18766', '--bind', '127.0.0.1', '--directory', $srv -PassThru `
+            -RedirectStandardOutput (Join-Path $out 'update-list-out.log') -RedirectStandardError (Join-Path $out 'update-list.log')
+          try {
+          $up = $false
+          for ($i = 0; $i -lt 30 -and -not $up; $i++) {
+            try { $null = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:18766/latest.json'; $up = $true } catch { Start-Sleep 1 }
+          }
+          if (-not $up) { throw 'the local update list does not answer' }
+          # Launchers started from here get the update list from 127.0.0.1; every other address goes to a port where nothing listens.
+          $env:DAY8_UPDATE_MANIFEST = 'http://127.0.0.1:18766/latest.json'
+          $env:HTTP_PROXY = 'http://127.0.0.1:9'; $env:HTTPS_PROXY = 'http://127.0.0.1:9'; $env:NO_PROXY = '127.0.0.1,localhost'
+
+          # 1. The old launcher, from an empty profile: it finds the build on the update list and updates itself.
+          Start-Process -FilePath $exe -WorkingDirectory $dir
+          $updated = WaitFor 240 { (Lines "started after an update, now $env:NEW_VERSION") -ge 1 -and (Lines 'window opened') -ge 1 }
+          Note $updated "$env:OLD_VERSION updated itself to $env:NEW_VERSION and the new version opened its window"
+          Note (WaitFor 40 { -not (Test-Path "$exe.previous") -and -not (Test-Path (Join-Path $dir '.Day8Launcher.exe.update')) }) 'the previous version and the download are cleaned up'
+          $installed = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -eq $env:NEW_SHA
+          Note $installed 'the installed file is the new one'
+          Start-Sleep 3; Picture '1-after-update'
+          StopLaunchers
+          if (-not $installed) { Copy-Item $env:NEW_EXE $exe -Force; Write-Host 'The update did not happen: the new file is put in place by hand, so the start below still tries it.' }
+
+          # 2. The new launcher again: still running after 20 seconds, with its window open.
+          $opened = Lines 'window opened'
+          $p = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+          Start-Sleep 20
+          Note (-not $p.HasExited) "$env:NEW_VERSION started again and still runs after 20 seconds"
+          Note ((Lines 'window opened') -gt $opened) 'its window opened'
+          Picture '2-second-start'
+          } finally {
+            StopLaunchers
+            Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
+          }
+
+          if (Test-Path $log) {
+            Copy-Item $log $out
+            Note (@(Select-String -LiteralPath $log -Pattern 'FATAL in |UI error: ').Count -eq 0) 'the launcher log has no crash and no UI error'
+            Select-String -LiteralPath $log -Pattern '=====|updating|handing over|update helper|update:|started after an update|staying on|FATAL|UI error' | ForEach-Object { Write-Host $_.Line }
+          } else { Note $false 'the launcher wrote no log' }
+          $results | Set-Content (Join-Path $out 'results.txt')
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "### Update and start on Windows`n`n" + (($results | ForEach-Object { "    $_" }) -join "`n") + "`n`n")
+          if (@($results | Where-Object { $_ -like 'FAIL*' }).Count -gt 0) { exit 1 }
+
+      - uses: actions/checkout@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          ref: ${{ steps.build.outputs.commit }}
+
+      - uses: actions/setup-dotnet@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Keeping the sign-in (DPAPI) once, with a made-up value
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'windows-check'; New-Item -ItemType Directory -Force $out | Out-Null
+          # Not named dpapi: its own dpapi.dll would then be loaded where Windows needs the system's DPAPI.dll (error 127).
+          $t = Join-Path $env:RUNNER_TEMP 'keep-sign-in'; New-Item -ItemType Directory -Force $t | Out-Null
+          $core = Join-Path $env:GITHUB_WORKSPACE 'src\Day8.Launcher.Core\Day8.Launcher.Core.csproj'
+          Set-Content (Join-Path $t 'keep-sign-in.csproj') @"
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+            </PropertyGroup>
+            <ItemGroup>
+              <ProjectReference Include="$core" />
+            </ItemGroup>
+          </Project>
+          "@
+          Set-Content (Join-Path $t 'Program.cs') @'
+          using System.Text;
+          using Day8.Launcher;
+
+          // The launcher's own code keeps a made-up sign-in in a folder of its own, reads it back and signs out again.
+          var dir = Path.Combine(Path.GetTempPath(), "day8-dpapi-" + Guid.NewGuid().ToString("N"));
+          var token = AccountClient.TokenPrefix + "made-up-" + Guid.NewGuid().ToString("N");
+          const string site = "https://day8.example";
+          AccountStore.Save(token, dir, site);
+          var file = AccountStore.TokenFile(dir);
+          var kept = File.ReadAllBytes(file);
+          var asText = Encoding.UTF8.GetString(kept).Contains("made-up-") || Encoding.Unicode.GetString(kept).Contains("made-up-");
+          var back = AccountStore.Load(dir, out var backSite);
+          var same = back == token && backSite == site;
+          AccountStore.Clear(dir);
+          var gone = !File.Exists(file);
+          if (Directory.Exists(dir)) Directory.Delete(dir, true);
+          Console.WriteLine((asText ? "FAIL  " : "OK    ") + $"the file does not hold the sign-in as text ({kept.Length} bytes)");
+          Console.WriteLine((same ? "OK    " : "FAIL  ") + "read back: the same sign-in, for the same site");
+          Console.WriteLine((gone ? "OK    " : "FAIL  ") + "signing out removes it");
+          return !asText && same && gone ? 0 : 1;
+          '@
+          dotnet run --project $t -c Release -v q | Tee-Object -FilePath (Join-Path $out 'dpapi.txt')
+          $rc = $LASTEXITCODE
+          $lines = Get-Content (Join-Path $out 'dpapi.txt') | Where-Object { $_ -match '^(OK|FAIL) ' } | ForEach-Object { "    $_" }
+          Add-Content $env:GITHUB_STEP_SUMMARY ("### Keeping the sign-in (DPAPI)`n`n" + ($lines -join "`n") + "`n")
+          exit $rc
+
+      - name: Keep the pictures, the log and the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-check-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-check
+          if-no-files-found: warn

@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "Day8 Launcher ${GITHUB_REF_NAME#v}" \
-            --notes "Install: https://day8.steelhullstudio.nl/launcher/" \
+            --notes-file packaging/release-notes.md \
             dist/Day8Launcher-linux-x64 dist/Day8Launcher-win-x64.exe dist/day8-launcher-linux-x64 \
             dist/day8-launcher-win-x64.exe dist/SHA256SUMS dist/latest.json dist/install.sh dist/install.ps1 \
             dist/day8-launcher.desktop dist/day8-256.png
