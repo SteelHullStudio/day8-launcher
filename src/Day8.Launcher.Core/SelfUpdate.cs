@@ -155,12 +155,14 @@ namespace Day8.Launcher
             if (File.Exists(backup)) File.Delete(backup);
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
+                UnpackedFiles.WriteThrough(newFile);
                 File.Move(target, backup);          // renaming a running exe is allowed on Windows
                 try { File.Move(newFile, target); }
                 catch { File.Move(backup, target); throw; }
             }
             else
             {
+                UnpackedFiles.WriteThrough(newFile);
                 File.Copy(target, backup);          // the backup keeps the old mode bits
                 File.SetUnixFileMode(newFile, (UnixFileMode)0b111_101_101); // rwxr-xr-x
                 File.Move(newFile, target, true);   // atomic; the running copy keeps its old inode

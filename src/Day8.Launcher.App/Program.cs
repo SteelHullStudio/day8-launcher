@@ -20,6 +20,7 @@ namespace Day8.Launcher.App
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (_, e) => { LauncherLog.Write("unobserved task error: " + e.Exception); e.SetObserved(); };
             try
             {
+                if (UnpackedFiles.Repair(args)) return 0;                      // a power cut emptied our libraries: a whole copy starts
                 var shot = Array.IndexOf(args, "--screenshot");
                 if (shot >= 0 && shot + 1 < args.Length) return Screenshot(args[shot + 1], args.Contains("--settings") ? "settings" : args.Contains("--servers") ? "servers" : args.Contains("--error") ? "error"
                     : args.Contains("--singleplayer") ? "solo" : args.Contains("--worldgen") ? "worldgen" : args.Contains("--resources") ? "resources" : args.Contains("--codemods") ? "codemods" : args.Contains("--report") ? "report" : args.Contains("--checks") ? "checks" : args.Contains("--my-servers") ? "myservers" : args.Contains("--account-menu") ? "account-menu" : args.Contains("--account") ? "account" : "home");
@@ -29,6 +30,7 @@ namespace Day8.Launcher.App
             }
             catch (Exception e)
             {
+                if (UnpackedFiles.RepairAfter(e, args)) return 0;
                 LauncherLog.Fatal("start-up", e);
                 return 1;
             }
