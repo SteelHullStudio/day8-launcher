@@ -30,9 +30,26 @@ namespace Day8.Launcher.App
         private string _wgWorld;                 // the world shown on the right
         private CancellationTokenSource _wgCancel;
         private readonly List<(string step, TimeSpan took)> _wgSteps = new List<(string, TimeSpan)>();
-        private string _wgStepNow;
+        private MakeProgress _wgProgress;        // while a world is made: how far it is
+        private Action _wgTick;                  // brings the page's own bar and lines up to date
 
-        public void ShowWorldGen() => Navigate("worldgen");
+        /// <summary>For --screenshot --worldgen as well: "making" shows the page while a world is made, another word the map zoomed in on that building.</summary>
+        public void ShowWorldGen(string sample = null)
+        {
+            _wgSample = sample;
+            if (sample != null)
+            {
+                var packs = WorldGen.PagePacks(WorldGen.CheckPacks(LocalServer.ResourcesDir()));
+                if (WorldGen.Starts(packs).FirstOrDefault(p => p.Name == "Great lake") is WorldPreset great) ChooseStart(great, packs);
+            }
+            if (sample == "making")
+            {
+                _wgProgress = new MakeProgress(12288, true, "d8-rails"); _wgMaking = "Making Great lake, 12 km (12288), seed dbtb-qfngt";
+                _wgProgress.Next("land", 9); _wgProgress.Next("towns", 60); _wgProgress.Next("buildings", 110); _wgProgress.Next("finish", 117); _wgProgress.Feed(null, 170);
+            }
+            Navigate("worldgen");
+        }
+        private string _wgSample;
 
         /// <summary>The settings as the code shares them.</summary>
         private Dictionary<string, string> WorldSettings()
@@ -66,11 +83,13 @@ namespace Day8.Launcher.App
         {
             _wgSeed ??= WorldGen.RandomSeed();
             var data = WorldGen.Data;
-            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
+            var packs = WorldGen.PagePacks(WorldGen.CheckPacks(LocalServer.ResourcesDir()));
             // A pack that is not there (any more) cannot stay on.
             _wgPacksOn.RemoveWhere(id => !packs.Any(c => c.Pack.Id.Equals(id, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found));
-            var allPresets = data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
-            if (!allPresets.Any(x => x.Id == _wgPreset)) _wgPreset = "classic";
+            var allPresets = WorldGen.Starts(packs);
+            _wgPreset = WorldGen.StartId(_wgPreset, allPresets) ?? "classic";
+            var chosenPreset = allPresets.FirstOrDefault(x => x.Id == _wgPreset);
+            if (chosenPreset?.Size != null) _wgSize = WorldGen.FitSize(chosenPreset, _wgSize);      // a drawn map has one size, whatever was kept or pasted
             var made = WorldGen.Made();
             if (_wgWorld != null && !made.Any(w => w.Name == _wgWorld)) _wgWorld = null;
             _wgWorld ??= made.FirstOrDefault()?.Name;
@@ -101,9 +120,10 @@ namespace Day8.Launcher.App
                     ? new Border { Child = new Image { Source = pic, Stretch = Stretch.UniformToFill, Height = 110 }, CornerRadius = new CornerRadius(2), ClipToBounds = true, Margin = new Thickness(0, 0, 0, 4) }
                     : new Border { Height = 110, Background = Brush.Parse("#0d0a08"), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 0, 4),
                                    Child = new TextBlock { Text = p.PackFolder != null ? "A start from the pack in " + p.PackFolder : "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
-                body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg });
+                body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
                 if (p.Size is int drawnFor) body.Children.Add(new TextBlock { Text = $"Map of {drawnFor / 1024} km ({drawnFor})", Foreground = Fg, FontSize = 11 });
+                else if (p.Sizes.Count > 0) body.Children.Add(new TextBlock { Text = $"{p.Sizes.Min() / 1024} to {p.Sizes.Max() / 1024} km", Foreground = Muted, FontSize = 11 });
                 else if (p.LuaPreset != null) body.Children.Add(new TextBlock { Text = "Any size", Foreground = Muted, FontSize = 11 });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
                 var b = new Button
@@ -113,14 +133,7 @@ namespace Day8.Launcher.App
                     VerticalAlignment = VerticalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top,
                 };
                 var id = p.Id;
-                b.Click += (_, __) =>
-                {
-                    _wgPreset = id;
-                    var chosen = allPresets.First(x => x.Id == id);
-                    foreach (var n in chosen.Needs) SwitchPack(packs, n, true);
-                    if (chosen.Size is int fixedSize && data.Sizes.Contains(fixedSize)) _wgSize = fixedSize;   // a drawn map has one size
-                    Navigate("worldgen");
-                };
+                b.Click += (_, __) => { ChooseStart(allPresets.First(x => x.Id == id), packs); Navigate("worldgen"); };
                 presets.Children.Add(b);
             }
             left.Children.Add(presets);
@@ -142,7 +155,7 @@ namespace Day8.Launcher.App
             foreach (var z in data.Sizes) size.Items.Add(SizeText(z));
             size.SelectedIndex = Math.Max(0, data.Sizes.IndexOf(_wgSize));
             var sizeHint = new TextBlock { Text = SizeHint(_wgSize), Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap };
-            var chosenPreset = allPresets.FirstOrDefault(x => x.Id == _wgPreset);
+            if (chosenPreset?.Size != null) { size.IsEnabled = false; ToolTip.SetTip(size, chosenPreset.Name + " is a drawn map: it has this one size."); ToolTip.SetShowOnDisabled(size, true); }
             var sizeWrong = new TextBlock { Foreground = Warn, FontSize = 12, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
             void ShowSizeWrong() { sizeWrong.Text = WorldGen.SizeMismatch(chosenPreset, _wgSize); sizeWrong.IsVisible = sizeWrong.Text != null; }
             ShowSizeWrong();
@@ -194,7 +207,7 @@ namespace Day8.Launcher.App
             if (shown.Count == 0)
                 adv.Children.Add(new TextBlock { Text = "The game's own generator takes a seed and a size. Land, towns and railway settings appear here when a pack that offers them (d8-world, d8-rails) is switched on.", Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
             // d8-world's settings show the defaults of the map of the chosen start: the map Make world sends (Classic is 'vanilla')
-            var map = data.Presets.FirstOrDefault(p => p.Id == _wgPreset)?.LuaPreset ?? "vanilla";
+            var map = chosenPreset?.LuaPreset ?? "vanilla";
             foreach (var group in shown.GroupBy(o => o.Group ?? "More"))
             {
                 adv.Children.Add(new TextBlock { Text = group.Key, FontWeight = FontWeight.SemiBold, Foreground = Fg });
@@ -279,6 +292,16 @@ namespace Day8.Launcher.App
             return c;
         }
 
+        /// <summary>Takes a start: what it needs goes on, another map goes off, and the size becomes one it is made for.</summary>
+        private void ChooseStart(WorldPreset chosen, List<PackCheck> packs)
+        {
+            _wgPreset = chosen.Id;
+            var on = WorldGen.PacksFor(chosen, _wgPacksOn, packs);
+            _wgPacksOn.Clear();
+            foreach (var x in on) _wgPacksOn.Add(x);
+            _wgSize = WorldGen.FitSize(chosen, _wgSize);
+        }
+
         /// <summary>Switches a pack on or off; on switches the others of its group off (one railway at a time).</summary>
         private void SwitchPack(List<PackCheck> packs, string id, bool on)
         {
@@ -318,6 +341,12 @@ namespace Day8.Launcher.App
             {
                 var on = sw.IsChecked == true;
                 var before = _wgPacksOn.ToList();
+                // a map pack that goes on is a start that is chosen: with its size and with d8-world
+                if (on && "map".Equals(c.Group, StringComparison.OrdinalIgnoreCase) && WorldGen.Starts(packs).FirstOrDefault(x => x.PackFolder == c.Resource) is WorldPreset its)
+                {
+                    ChooseStart(its, packs); Navigate("worldgen");
+                    return;
+                }
                 SwitchPack(packs, p.Id, on);
                 changed();
                 if (on && before.Any(x => !_wgPacksOn.Contains(x))) Navigate("worldgen"); else settings.IsVisible = on;
@@ -375,12 +404,17 @@ namespace Day8.Launcher.App
             }
             DockPanel.SetDock(head, Dock.Top); dock.Children.Add(head);
 
-            // Steps of the making, with their times
-            if (_wgSteps.Count > 0 || _wgStepNow != null)
+            // While a world is made: how far it is, in the place of the map
+            if (_wgProgress != null)
             {
-                var steps = new StackPanel { Spacing = 2, Margin = new Thickness(0, 0, 0, 8) };
-                foreach (var (step, took) in _wgSteps) steps.Children.Add(new TextBlock { Text = $"✓ {step}  {took.TotalSeconds:0} s", Foreground = Good, FontSize = 12 });
-                if (_wgStepNow != null) steps.Children.Add(new TextBlock { Text = "… " + _wgStepNow, Foreground = Fg, FontSize = 12 });
+                dock.Children.Add(ProgressView(_wgProgress));
+                return dock;
+            }
+            _wgTick = null;
+            // The steps of the last making, with their times
+            if (_wgSteps.Count > 0)
+            {
+                var steps = new TextBlock { Text = "✓ " + string.Join("  ·  ", _wgSteps.Where(x => x.took.TotalSeconds >= 0.5).Select(x => $"{x.step} {x.took.TotalSeconds:0} s")), Foreground = Good, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
                 DockPanel.SetDock(steps, Dock.Top); dock.Children.Add(steps);
             }
 
@@ -410,16 +444,24 @@ namespace Day8.Launcher.App
             }
 
             // The map drawn from the world's own files (kept beside the worlds), and the facts beside it.
-            var image = new Image { Stretch = Stretch.Uniform };
+            var map = new MapView();
             var placeholder = new TextBlock
             {
                 Text = w == null ? "No world made yet.\nChoose a start, a seed and a size, and press Make world." : "Drawing the map…",
                 Foreground = Muted, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap,
             };
-            var facts = new StackPanel { Spacing = 6, Margin = new Thickness(14, 0, 0, 0), Width = 230 };
+            var facts = new StackPanel { Spacing = 6 };
+            var place = new StackPanel { Spacing = 6, IsVisible = false, Margin = new Thickness(0, 0, 0, 12) };
+            var side = new ScrollViewer { Content = new StackPanel { Children = { place, facts } }, Margin = new Thickness(14, 0, 0, 0), Width = 250, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            grid.Children.Add(new Border { Child = new Panel { Children = { placeholder, image } }, Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(8) });
-            Grid.SetColumn(facts, 1); grid.Children.Add(facts);
+            Button Small(string text, string tip, Action does) { var z = new Button { Content = text, Padding = new Thickness(11, 4), Background = Panel }; ToolTip.SetTip(z, tip); z.Click += (_, __) => does(); return z; }
+            var zoom = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(10), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, IsVisible = false,
+                Children = { Small("+", "Zoom in (or turn the mouse wheel)", () => map.Zoom(1.8)), Small("−", "Zoom out", () => map.Zoom(1 / 1.8)), Small("Whole map", "Show the whole map again", map.Whole) },
+            };
+            grid.Children.Add(new Border { Child = new Panel { Children = { placeholder, map, zoom } }, Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(8) });
+            Grid.SetColumn(side, 1); grid.Children.Add(side);
             dock.Children.Add(grid);
             if (w != null)
             {
@@ -429,11 +471,91 @@ namespace Day8.Launcher.App
                 {
                     var (png, f) = t.Result;
                     if (png == null) { placeholder.Text = "This world's files could not be read for a map."; return; }
-                    try { image.Source = new Bitmap(png); placeholder.IsVisible = false; } catch { }
+                    try { map.Show(new Bitmap(png), f.Size); placeholder.IsVisible = false; zoom.IsVisible = true; } catch { }
                     FillFacts(facts, w, f, madeInfo);
                 }));
+                // the buildings and the towns, to point at: from the world's files and the player's own game
+                var game = _game?.GameDir;
+                map.Picked += x => FillPlace(place, x, game);
+                Task.Run(() => { try { return (WorldPlaces.Buildings(dir, game), WorldPlaces.Towns(dir), WorldMap.Rails(dir), WorldPlaces.Titles(game)); } catch { return (new List<MapPlace>(), new List<MapTown>(), null, new Dictionary<string, string>()); } })
+                    .ContinueWith(t => Dispatcher.UIThread.Post(() =>
+                    {
+                        var (places, towns, rails, titles) = t.Result;
+                        map.TitleOf = x => titles.TryGetValue(x.Id, out var name) ? name : x.Id;
+                        map.Show(places, towns, rails);
+                        if (_wgSample != null) map.ShowSample(_wgSample, 14);
+                    }));
             }
             return dock;
+        }
+
+        /// <summary>The making of a world: the bar, what is going on, how long it still takes, and every step.</summary>
+        private Control ProgressView(MakeProgress m)
+        {
+            var bar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 10, Foreground = Accent, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var part = new TextBlock { FontSize = 34, FontWeight = FontWeight.Bold, FontFamily = Heading, Foreground = Fg };
+            var now = new TextBlock { FontSize = 16, FontWeight = FontWeight.SemiBold, Foreground = Fg, TextWrapping = TextWrapping.Wrap };
+            var time = new TextBlock { FontSize = 13, Foreground = Muted };
+            var list = new StackPanel { Spacing = 5, Margin = new Thickness(0, 14, 0, 0) };
+            var rows = m.Stages.Select(x => { var t = new TextBlock { FontSize = 13 }; list.Children.Add(t); return t; }).ToList();
+            _wgTick = () =>
+            {
+                bar.Value = m.Part; part.Text = $"{m.Part * 100:0} %";
+                now.Text = m.At < m.Stages.Count ? m.Stages[m.At].Name + "…" : "The world is ready";
+                time.Text = string.Join("  ·  ", new[] { MakeProgress.LeftText(m.Left), MakeProgress.Clock(m.Seconds) + " so far" }.Where(x => x != null));
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    var x = m.Stages[i];
+                    rows[i].Text = (i < m.At ? "✓  " : i == m.At ? "▸  " : "·   ") + x.Name + (x.Took is double t ? $"   {t:0} s" : "");
+                    rows[i].Foreground = i < m.At ? Good : i == m.At ? Fg : Muted;
+                    rows[i].FontWeight = i == m.At ? FontWeight.SemiBold : FontWeight.Normal;
+                }
+            };
+            _wgTick();
+            return new Border
+            {
+                Background = Brush.Parse("#0d0a08"), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(30),
+                Child = new StackPanel
+                {
+                    Spacing = 8, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center,
+                    Children = { new TextBlock { Text = _wgMaking ?? "Making your world", FontSize = 14, Foreground = Muted, TextWrapping = TextWrapping.Wrap }, part, bar, now, time, list },
+                },
+            };
+        }
+
+        private string _wgMaking;                // what is being made, in one line
+
+        /// <summary>What the player's own game says about the building that was picked on the map.</summary>
+        private void FillPlace(StackPanel p, MapPlace x, string game)
+        {
+            p.Children.Clear();
+            p.IsVisible = x != null;
+            if (x == null) return;
+            var i = WorldPlaces.Info(x.Id, game);
+            if (i.Picture != null)
+                try
+                {
+                    using var f = File.OpenRead(i.Picture);
+                    p.Children.Add(new Border { Child = new Image { Source = Bitmap.DecodeToWidth(f, 480), Stretch = Stretch.UniformToFill, Height = 140 }, CornerRadius = new CornerRadius(2), ClipToBounds = true });
+                }
+                catch { }
+            p.Children.Add(new TextBlock { Text = i.Title, FontWeight = FontWeight.SemiBold, FontSize = 16, Foreground = Fg, FontFamily = Heading, TextWrapping = TextWrapping.Wrap });
+            void Fact(string label, string value)
+            {
+                var g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+                g.Children.Add(new TextBlock { Text = label, Foreground = Muted, FontSize = 13, Margin = new Thickness(0, 0, 10, 0) });
+                var v = new TextBlock { Text = value, Foreground = Fg, FontSize = 13, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Right };
+                Grid.SetColumn(v, 1); g.Children.Add(v);
+                p.Children.Add(g);
+            }
+            if (i.Tier > 0) Fact("Difficulty", new string('★', Math.Min(6, i.Tier)) + $"  tier {i.Tier}");
+            if (i.Width > 0) Fact("Size", $"{i.Width} × {i.Depth} m, {i.Height} high");
+            if (i.SleeperGroups > 0) Fact("Zombies", i.SleeperGroups == 1 ? "in 1 place" : $"in {i.SleeperGroups} places");
+            if (i.Quests.Count > 0) Fact("Quests", string.Join(", ", i.Quests));
+            Fact("Place", $"{Math.Abs(x.X):0} {(x.X < 0 ? "W" : "E")}, {Math.Abs(x.Z):0} {(x.Z < 0 ? "S" : "N")}");
+            var id = new TextBox { Text = x.Id, IsReadOnly = true, FontSize = 11, Foreground = Muted };
+            ToolTip.SetTip(id, "Its name in the game's files");
+            p.Children.Add(id);
         }
 
         private void FillFacts(StackPanel p, MadeWorld w, MapFacts f, Dictionary<string, string> made)
@@ -453,6 +575,7 @@ namespace Day8.Launcher.App
             Fact("Buildings", f.Buildings.ToString("N0"));
             Fact("Places in the wild", f.Wilderness.ToString());
             Fact("Traders", f.Traders.ToString());
+            if (f.RailKm > 0) { Fact("Railway", f.RailKm.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " km"); Fact("Stations", f.Stations.ToString()); }
             if (made != null && made.TryGetValue("seconds", out var sec)) Fact("Made in", sec + " s");
             if (f.TraderSpots.Count > 0)
                 p.Children.Add(new TextBlock { Text = string.Join(", ", f.TraderSpots.GroupBy(t => t.Name).OrderByDescending(g => g.Count()).Select(g => $"{char.ToUpperInvariant(g.Key[0])}{g.Key.Substring(1)} {g.Count()}")), Foreground = Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap });
@@ -478,7 +601,8 @@ namespace Day8.Launcher.App
             Key(WorldMap.Town, "Building", true);
             Key(WorldMap.Road, "Road", false);
             Key(WorldMap.Water, "Water", false);
-            p.Children.Add(new TextBlock { Text = "Counted from the world's own files. Town names are not in them.", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
+            if (f.RailKm > 0) { Key(WorldMap.RailLight, "Railway", false); Key(WorldMap.Station, "Station", true); }
+            p.Children.Add(new TextBlock { Text = "Turn the mouse wheel to zoom in, drag to move, click a building to see what it is.", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
         }
 
         /// <summary>A short form of a long path: the home folder as ~.</summary>
@@ -567,8 +691,8 @@ namespace Day8.Launcher.App
             if (_busy) return;
             // What is made must be the chosen start: a drawn map only in the size it is drawn for, and every pack it needs
             // switched on (without it that start is left out and the game makes its own world).
-            var packs = WorldGen.CheckPacks(LocalServer.ResourcesDir());
-            var allPresets = WorldGen.Data.Presets.Concat(WorldGen.PackPresets(packs)).ToList();
+            var packs = WorldGen.PagePacks(WorldGen.CheckPacks(LocalServer.ResourcesDir()));
+            var allPresets = WorldGen.Starts(packs);
             var chosenStart = allPresets.FirstOrDefault(p => p.Id == _wgPreset);
             if ((WorldGen.SizeMismatch(chosenStart, _wgSize) ?? WorldGen.NeedsOff(chosenStart, _wgPacksOn, packs)) is string wrongStart) { SetStatus(wrongStart, warn: true); return; }
             _game = await Task.Run(() => _settings.Detect());
@@ -590,26 +714,28 @@ namespace Day8.Launcher.App
             }
             // every other pack that is on: its switch, the start it adds when that one is chosen, and its changed settings
             lines.AddRange(WorldGen.PackLines(packs.Where(c => _wgPacksOn.Contains(c.Pack.Id) && !c.Pack.Id.Equals("d8-world", StringComparison.OrdinalIgnoreCase)), _wgOptions, allPresets.FirstOrDefault(p => p.Id == _wgPreset)));
-            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, _wgPacksOn.Select(id => packs.FirstOrDefault(c => c.Pack.Id == id)?.Resource).Where(r => r != null), lines);
+            var o = WorldGen.MakeOptions(_wgSeed, _wgSize, WorldGen.InOrder(packs.Where(c => _wgPacksOn.Contains(c.Pack.Id))).Select(c => c.Resource).Where(r => r != null), lines);
+            var railway = packs.FirstOrDefault(c => _wgPacksOn.Contains(c.Pack.Id) && "railway".Equals(c.Group, StringComparison.OrdinalIgnoreCase))?.Resource;
+            _wgMaking = $"Making {(chosenStart == null || chosenStart.Id == "classic" ? "a world" : chosenStart.Name)}, {SizeText(_wgSize)}, seed {_wgSeed}";
             _wgSteps.Clear();
             _wgCancel = new CancellationTokenSource();
             SetBusy(true);
             try
             {
-                _wgStepNow = "Getting Day8 ready";
+                _wgProgress = new MakeProgress(_wgSize, o.Ensure.Count > 0, railway, await Task.Run(() => WorldGen.LastPace()));
                 Navigate("worldgen");
                 var sw = Stopwatch.StartNew();
                 var (coreDir, coreVersion) = await Day8Profile.EnsureDay8Core(t => Dispatcher.UIThread.Post(() => SetStatus(t, busyIndicator: true)), null, SelfUpdate.NormalizeChannel(_settings.UpdateChannel));
                 var shadow = await Task.Run(() => Day8Profile.Prepare(_game, coreDir, new string[0], out _));
                 _wgSteps.Add(("Getting Day8 ready", sw.Elapsed));
-                var r = await WorldGen.MakeAsync(_game, shadow, o, coreVersion, name => Dispatcher.UIThread.Post(() =>
+                var r = await WorldGen.MakeAsync(_game, shadow, o, coreVersion, null, _wgCancel.Token, progress: _wgProgress, tick: m => Dispatcher.UIThread.Post(() =>
                 {
-                    _wgStepNow = name;
-                    SetStatus(name + "…", busyIndicator: true);
-                    if (_view == "worldgen") Navigate("worldgen");
-                }), _wgCancel.Token);
+                    if (_wgProgress != m) return;                    // it ended in the meantime
+                    _wgTick?.Invoke();
+                    SetStatus($"Making the world: {m.Part * 100:0} %" + (MakeProgress.LeftText(m.Left) is string left ? ", " + left : ""), busyIndicator: true);
+                }));
+                _wgProgress = null;
                 _wgSteps.AddRange(r.Steps.Select(x => (x.Name, x.Took)));
-                _wgStepNow = null;
                 if (r.World != null)
                 {
                     _wgWorld = r.World;
@@ -618,10 +744,10 @@ namespace Day8.Launcher.App
                 }
                 else SetStatus(r.Cancelled ? "Stopped: no world was made." : "The world was not made: " + r.Error + (r.Log != null ? " (log: " + r.Log + ")" : ""), warn: !r.Cancelled);
             }
-            catch (Exception e) { _wgStepNow = null; SetStatus("The world was not made: " + e.Message, warn: true); }
+            catch (Exception e) { SetStatus("The world was not made: " + e.Message, warn: true); }
             finally
             {
-                _wgCancel = null;
+                _wgCancel = null; _wgProgress = null; _wgTick = null;
                 SetBusy(false);
                 if (_view == "worldgen") Navigate("worldgen");
             }

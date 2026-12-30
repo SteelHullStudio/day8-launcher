@@ -25,6 +25,8 @@ namespace Day8.Launcher
     public sealed class PackPreset
     {
         public string Id, Name, About;
+        /// <summary>The world sizes it is made for (size = 12288, or sizes = { 4096, 6144 }); empty: any size.</summary>
+        public List<int> Sizes = new List<int>();
         public Dictionary<string, string> Set = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
@@ -173,6 +175,7 @@ namespace Day8.Launcher
                     var id = S(p.Table, "id", 41)?.ToLowerInvariant();
                     if (id == null || !IdRx.IsMatch(id)) { info.Notes.Add("a preset needs an id of letters, digits, - and _"); continue; }
                     var pr = new PackPreset { Id = id, Name = S(p.Table, "name", 40) ?? id, About = S(p.Table, "about", 200) };
+                    Sizes(p.Table, pr, info.Notes);
                     if (p.Table.Get("set") is DynValue sv && sv.Type == DataType.Table)
                         foreach (var kv in sv.Table.Pairs)
                         {
@@ -183,6 +186,28 @@ namespace Day8.Launcher
                         }
                     if (!info.Presets.Any(x => x.Id == id)) info.Presets.Add(pr);
                 }
+        }
+
+        /// <summary>
+        /// The world sizes of a start: size = 12288 for one, sizes = { 4096, 6144 } for more. The map packs of d8-world up to
+        /// 0.15.0 only say it in the name, "Great lake (size 12288)" or "(size 4096 to 10240)": that is taken over as well,
+        /// and the name is shown without it.
+        /// </summary>
+        private static void Sizes(Table t, PackPreset pr, List<string> notes)
+        {
+            void Add(DynValue v)
+            {
+                if (v.Type == DataType.Number && v.Number >= 1024 && v.Number <= 16384 && v.Number % 1024 == 0) { if (!pr.Sizes.Contains((int)v.Number) && pr.Sizes.Count < 16) pr.Sizes.Add((int)v.Number); }
+                else notes.Add($"preset {pr.Id}: a size is a number of metres such as 6144 or 12288");
+            }
+            if (t.Get("size") is DynValue one && one.Type != DataType.Nil) Add(one);
+            if (t.Get("sizes") is DynValue more && more.Type == DataType.Table) foreach (var v in more.Table.Values.Take(16)) Add(v);
+            var said = Regex.Match(pr.Name, @"\s*\(size (\d{4,5})(?: to (\d{4,5}))?\)$");
+            if (!said.Success) return;
+            if (pr.Name.Length > said.Length) pr.Name = pr.Name.Substring(0, said.Index);
+            if (pr.Sizes.Count > 0) return;
+            int from = int.Parse(said.Groups[1].Value), to = said.Groups[2].Success ? int.Parse(said.Groups[2].Value) : from;
+            for (int z = from; z <= to && z <= 16384 && pr.Sizes.Count < 16; z += 2048) if (z >= 1024 && z % 1024 == 0) pr.Sizes.Add(z);
         }
 
         /// <summary>A value as day8.cfg takes it: a number, true/false or a short text without double quotes.</summary>

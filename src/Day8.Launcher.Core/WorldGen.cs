@@ -25,6 +25,8 @@ namespace Day8.Launcher
         [JsonPropertyName("luaPreset")] public string LuaPreset { get; set; }
         /// <summary>The world size a drawn map is made for (its size in d8-world's presets/*.lua); none means any size.</summary>
         [JsonPropertyName("size")] public int? Size { get; set; }
+        /// <summary>The sizes it can be made in when there is more than one but not every one; empty for any size.</summary>
+        [JsonPropertyName("sizes")] public List<int> Sizes { get; set; } = new List<int>();
         /// <summary>A start a pack adds (world_generator presets): the pack's folder and the Config fields it sets.</summary>
         [JsonIgnore] public string PackFolder { get; set; }
         [JsonIgnore] public Dictionary<string, string> PackSet { get; set; }
@@ -359,13 +361,114 @@ namespace Day8.Launcher
         }
 
         /// <summary>The presets packs that are found add on top of the launcher's own.</summary>
-        public static List<WorldPreset> PackPresets(IEnumerable<PackCheck> packs) =>
-            packs.Where(c => c.State == PackState.Found && c.Info != null)
+        public static List<WorldPreset> PackPresets(IEnumerable<PackCheck> packs)
+        {
+            var all = packs.ToList();
+            return all.Where(c => c.State == PackState.Found && c.Info != null)
                  .SelectMany(c => c.Info.Presets.Select(p => new WorldPreset
                  {
                      Id = c.Resource + ":" + p.Id, Name = p.Name, What = p.About ?? ("A start from " + c.Name + "."),
-                     Needs = new List<string> { c.Pack.Id }, PackFolder = c.Resource, PackSet = p.Set,
+                     // the pack itself, and what it depends on that helps make a world as well (a map needs d8-world)
+                     Needs = new[] { c.Pack.Id }.Concat(c.Info.Dependencies.Select(d => all.FirstOrDefault(o => o != c && d.Equals(o.Resource, StringComparison.OrdinalIgnoreCase))?.Pack.Id).Where(d => d != null)).ToList(),
+                     PackFolder = c.Resource, PackSet = p.Set,
+                     Size = p.Sizes.Count == 1 ? p.Sizes[0] : (int?)null, Sizes = p.Sizes.Count > 1 ? p.Sizes.ToList() : new List<int>(),
                  })).ToList();
+        }
+
+        private const string D8World = "d8-world";
+
+        /// <summary>
+        /// The packs as the page shows them: without the map packs that only pass on a map d8-world has itself
+        /// (return { base = 'greatlake' }). They are there for a server; here that map is a start of its own already, and it
+        /// must not stand on the page twice.
+        /// </summary>
+        public static List<PackCheck> PagePacks(List<PackCheck> packs, WorldGenData data = null)
+        {
+            data ??= Data;
+            if (!packs.Any(c => c.Pack.Id.Equals(D8World, StringComparison.OrdinalIgnoreCase) && c.State == PackState.Found)) return packs;
+            return packs.Where(c => !data.Presets.Any(p => p.LuaPreset != null && IsTwin(c, p) && PassesOn(c.Dir, p.LuaPreset))).ToList();
+        }
+
+        private static bool IsTwin(PackCheck c, WorldPreset p) => (D8World + "-" + p.LuaPreset).Equals(c.Resource, StringComparison.OrdinalIgnoreCase);
+
+        private static bool PassesOn(string dir, string map)
+        {
+            try
+            {
+                var f = new FileInfo(Path.Combine(dir ?? "", "map.lua"));
+                if (!f.Exists || f.Length > 64 * 1024) return false;
+                var code = string.Join("\n", File.ReadAllLines(f.FullName).Where(l => !l.TrimStart().StartsWith("--")));
+                return Regex.IsMatch(code, @"^\s*return\s*\{\s*base\s*=\s*['""]" + Regex.Escape(map) + @"['""]\s*,?\s*\}\s*$");
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Every start the page shows: the launcher's own and those of the packs. A map pack that is d8-world's own map with
+        /// changes (the example map, made into somebody's own) comes in the place of that map, with its picture.
+        /// </summary>
+        public static List<WorldPreset> Starts(IEnumerable<PackCheck> packs, WorldGenData data = null)
+        {
+            data ??= Data;
+            var all = packs.ToList();
+            var own = PackPresets(all);
+            var list = new List<WorldPreset>();
+            foreach (var p in data.Presets)
+            {
+                var twin = p.LuaPreset == null ? null : own.FirstOrDefault(o => (D8World + "-" + p.LuaPreset).Equals(o.PackFolder, StringComparison.OrdinalIgnoreCase));
+                if (twin == null) { list.Add(p); continue; }
+                own.Remove(twin);
+                twin.LuaPreset = p.LuaPreset; twin.What = p.What;
+                if (twin.Size == null && twin.Sizes.Count == 0) twin.Size = p.Size;
+                list.Add(twin);
+            }
+            list.AddRange(own);
+            return list;
+        }
+
+        /// <summary>A start that was chosen in an older launcher under its map pack's name, as it is called now; else the same.</summary>
+        public static string StartId(string id, IEnumerable<WorldPreset> starts)
+        {
+            var all = starts.ToList();
+            if (id == null || all.Any(p => p.Id == id)) return id;
+            var own = all.FirstOrDefault(p => p.LuaPreset != null && p.PackFolder == null && id == D8World + "-" + p.LuaPreset + ":" + p.LuaPreset);
+            return own?.Id ?? "classic";
+        }
+
+        /// <summary>
+        /// The packs that must be on for a start, given those that are on now: what it needs is added, and a map of another
+        /// start goes off, because d8-world makes the map of a pack that is on.
+        /// </summary>
+        public static List<string> PacksFor(WorldPreset start, IEnumerable<string> on, IEnumerable<PackCheck> packs)
+        {
+            bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            var all = packs.ToList();
+            var needs = start?.Needs ?? new List<string>();
+            var list = on.Where(id => needs.Any(n => Same(n, id)) || !Same(all.FirstOrDefault(c => Same(c.Pack.Id, id))?.Group, "map")).ToList();
+            foreach (var n in needs.Where(n => !list.Any(x => Same(x, n))))
+            {
+                var c = all.FirstOrDefault(x => Same(x.Pack.Id, n));
+                if (c == null || c.State != PackState.Found) continue;
+                if (c.Group != null) list.RemoveAll(id => Same(all.FirstOrDefault(x => Same(x.Pack.Id, id))?.Group, c.Group));
+                list.Add(c.Pack.Id);
+            }
+            return list;
+        }
+
+        /// <summary>The size for a start: the chosen one when it fits, else the nearest that does.</summary>
+        public static int FitSize(WorldPreset p, int size, WorldGenData data = null)
+        {
+            var fits = (p?.Size is int one ? new List<int> { one } : p?.Sizes ?? new List<int>()).Where(z => (data ?? Data).Sizes.Contains(z)).ToList();
+            return fits.Count == 0 || fits.Contains(size) ? size : fits.OrderBy(z => Math.Abs(z - size)).ThenBy(z => z).First();
+        }
+
+        /// <summary>
+        /// The order the packs are started in, which is the order they work in: a railway and the others first, then d8-world,
+        /// then the maps made for it (d8-world's README). Always the same order, so the same settings make the same world.
+        /// </summary>
+        public static List<PackCheck> InOrder(IEnumerable<PackCheck> on) =>
+            on.OrderBy(c => D8World.Equals(c.Resource, StringComparison.OrdinalIgnoreCase) ? 1 : c.Info != null && c.Info.Dependencies.Contains(D8World, StringComparer.OrdinalIgnoreCase) ? 2 : 0)
+              .ThenBy(c => c.Resource, StringComparer.OrdinalIgnoreCase).ToList();
 
         /// <summary>
         /// The day8.cfg lines of the packs that are on (other than d8-world's own Settings line): each pack's switch, its preset
@@ -490,7 +593,7 @@ namespace Day8.Launcher
         /// removes the throw-away game it started in that world (Saves/&lt;world&gt;/&lt;game&gt;, that one folder only).
         /// On cancel or failure the server is ended as well. <paramref name="step"/> gets the name of each new step.
         /// </summary>
-        public static async Task<MakeResult> MakeAsync(GameInstall real, GameInstall shadow, LocalServerOptions o, string coreVersion, Action<string> step = null, CancellationToken ct = default, TimeSpan? limit = null)
+        public static async Task<MakeResult> MakeAsync(GameInstall real, GameInstall shadow, LocalServerOptions o, string coreVersion, Action<string> step = null, CancellationToken ct = default, TimeSpan? limit = null, MakeProgress progress = null, Action<MakeProgress> tick = null)
         {
             var r = new MakeResult();
             var dir = GeneratedDir();
@@ -498,22 +601,21 @@ namespace Day8.Launcher
                 return new MakeResult { Error = AlreadyText(there.Name) };
             var before = Names(dir);
             var all = System.Diagnostics.Stopwatch.StartNew();
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            string now = null;
-            void Next(string name)
+            progress ??= new MakeProgress(int.TryParse(o.WorldGenSize, out var metres) ? metres : 6144, o.Ensure != null && o.Ensure.Count > 0);
+            int told = -1;
+            void Tell()
             {
-                if (now != null) r.Steps.Add(new MakeStep { Name = now, Took = sw.Elapsed });
-                sw.Restart(); now = name;
-                if (name != null) step?.Invoke(name);
+                if (progress.At != told && progress.At < progress.Stages.Count) step?.Invoke(progress.Stages[progress.At].Name);
+                told = progress.At;
+                tick?.Invoke(progress);
             }
             LocalServerState state = null;
             try
             {
-                Next("Starting the game's server");
+                Tell();
                 state = await Task.Run(() => LocalServer.Start(real, shadow, o, coreVersion)).ConfigureAwait(false);
                 r.Log = state.Log;
                 var until = DateTime.UtcNow + (limit ?? TimeSpan.FromMinutes(30));
-                var generating = false;
                 string done = null;
                 while (true)
                 {
@@ -522,26 +624,26 @@ namespace Day8.Launcher
                     await Task.Delay(500, ct).ConfigureAwait(false);
                     var tail = LocalServer.Tail(state.Log, 400);
                     if (LocalServer.Fatal(tail) is string fatal) throw new Exception(fatal);
-                    if (!generating && (LocalServer.Stage(tail) ?? "").StartsWith("generating")) { generating = true; Next("Making the world"); }
+                    progress.Feed(tail, all.Elapsed.TotalSeconds);
                     done ??= NewWorld(dir, before);
-                    if (done != null && now != "Writing the files") Next("Writing the files");
+                    if (done != null) progress.Next("files", all.Elapsed.TotalSeconds);
+                    Tell();
                     if (done != null && DateTime.UtcNow - LastWrite(done) > Quiet) break;
                     // The game names a world after its seed and size. Up without a new folder: it opened one that was there already.
                     if (done == null && tail.Any(l => l.Contains("StartGame done"))) throw new Exception(AlreadyText(null));
                     if (LocalServer.Running() == null && done == null) throw new Exception("the server stopped before the world was made");
                 }
                 r.World = Path.GetFileName(done);
-                Next("Stopping the server");
+                progress.Next("stop", all.Elapsed.TotalSeconds); Tell();
                 // The world is made: whatever goes wrong while stopping, it is kept.
                 try { await StopAndClean(state, r.World, o.GameName).ConfigureAwait(false); }
                 catch (Exception e) { r.Error = "the world is made, but the server did not stop cleanly: " + e.Message; if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s); }
-                Next(null);
+                progress.Next(null, all.Elapsed.TotalSeconds); Tell();
             }
             catch (Exception e)
             {
                 r.Cancelled = e is OperationCanceledException;
                 r.Error = r.Cancelled ? null : e.Message;
-                Next(null);
                 if (state != null)
                 {
                     if (LocalServer.Running() is LocalServerState s) LocalServer.Kill(s);
@@ -553,6 +655,7 @@ namespace Day8.Launcher
                 r.World = null;
             }
             r.Total = all.Elapsed;
+            r.Steps = progress.Stages.Where(x => x.Took != null).Select(x => new MakeStep { Name = x.Name, Took = TimeSpan.FromSeconds(x.Took.Value) }).ToList();
             return r;
         }
 
@@ -564,6 +667,20 @@ namespace Day8.Launcher
             var all = ReadMadeInfo();
             all[world] = new Dictionary<string, string> { ["seconds"] = ((int)took.TotalSeconds).ToString(), ["seed"] = seed, ["preset"] = preset };
             try { Directory.CreateDirectory(LocalServer.UserDataDir()); File.WriteAllText(MadeInfoPath(), JsonSerializer.Serialize(all)); } catch { }
+        }
+
+        /// <summary>How fast this PC makes worlds, from the last one it made with the launcher; 1 before the first.</summary>
+        public static double LastPace()
+        {
+            try
+            {
+                var info = ReadMadeInfo();
+                var last = Made().Where(w => w.Size > 0 && info.ContainsKey(w.Name)).OrderByDescending(w => w.Made).FirstOrDefault();
+                if (last == null || !info[last.Name].TryGetValue("seconds", out var t) || !double.TryParse(t, out var took)) return 1;
+                bool Has(string f) => File.Exists(Path.Combine(last.Dir, f));
+                return MakeProgress.Pace(took, last.Size, Has("day8_world.json"), Has("day8_rails.json"));
+            }
+            catch { return 1; }
         }
 
         public static Dictionary<string, Dictionary<string, string>> ReadMadeInfo()
@@ -592,6 +709,8 @@ namespace Day8.Launcher
         public static string SizeMismatch(WorldPreset p, int size) =>
             p?.Size is int want && want != size
                 ? $"{p.Name} is a drawn map of {want / 1024} km: pick {want / 1024} km ({want}) as the size. It does not fit a world of {size / 1024} km."
+                : p?.Sizes != null && p.Sizes.Count > 0 && !p.Sizes.Contains(size)
+                ? $"{p.Name} is made for a world of {string.Join(", ", p.Sizes.OrderBy(z => z).Select(z => z / 1024))} km: pick one of those as the size."
                 : null;
 
         /// <summary>

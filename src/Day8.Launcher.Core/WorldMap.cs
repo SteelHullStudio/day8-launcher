@@ -18,6 +18,19 @@ namespace Day8.Launcher
         public Dictionary<string, double> Biomes = new Dictionary<string, double>();
         /// <summary>Trader positions in world metres (x east, z north; 0,0 the middle).</summary>
         public List<TraderSpot> TraderSpots = new List<TraderSpot>();
+        /// <summary>The railway a resource laid while the world was made (day8_rails.json): its length and its stations; 0 without one.</summary>
+        public double RailKm;
+        public int Stations;
+        /// <summary>Which drawing of the map this is (<see cref="WorldMap.Drawing"/>): a kept picture of an older one is drawn again.</summary>
+        public int Drawing;
+    }
+
+    /// <summary>The railway of a made world: each line's points and the stations, in world metres (x east, z north).</summary>
+    public sealed class MapRails
+    {
+        public double Km;
+        public List<List<(double x, double z)>> Lines = new List<List<(double x, double z)>>();
+        public List<(double x, double z)> Stations = new List<(double x, double z)>();
     }
 
     /// <summary>
@@ -127,6 +140,13 @@ namespace Day8.Launcher
             ReadPng(png, (y, row) =>
             {
                 if (w == 0) w = row.Length / 4;
+                if (px > w)
+                {
+                    // a picture smaller than the map (biomes.png is one dot for 8 m): each map pixel takes the dot it lies in
+                    for (int yy = (int)(((long)y * px + w - 1) / w); yy < px && (long)yy * w / px == y; yy++)
+                        for (int xx = 0; xx < px; xx++) Array.Copy(row, (int)((long)xx * w / px) * 4, o, (yy * px + xx) * 4, 4);
+                    return;
+                }
                 int oy = (int)((long)y * px / w);
                 if (oy >= px) return;
                 for (int x = 0; x < w; x++)
@@ -202,6 +222,52 @@ namespace Day8.Launcher
             return towns;
         }
 
+        /// <summary>
+        /// The railway of a world, from day8_rails.json in its folder (d8-rails and its copies write it while the world is
+        /// made): a line is a row of places of four numbers (x, y, z, direction). Null without one, or when it cannot be read.
+        /// </summary>
+        public static MapRails Rails(string worldDir)
+        {
+            try
+            {
+                var f = new FileInfo(Path.Combine(worldDir, "day8_rails.json"));
+                if (!f.Exists || f.Length > 64L * 1024 * 1024) return null;
+                using var s = f.OpenRead();
+                using var doc = System.Text.Json.JsonDocument.Parse(s);
+                var r = new MapRails();
+                bool Is(System.Text.Json.JsonElement e, string name, System.Text.Json.JsonValueKind kind, out System.Text.Json.JsonElement v) =>
+                    e.TryGetProperty(name, out v) && v.ValueKind == kind;
+                if (Is(doc.RootElement, "lines", System.Text.Json.JsonValueKind.Array, out var lines))
+                    foreach (var l in lines.EnumerateArray())
+                    {
+                        if (l.ValueKind != System.Text.Json.JsonValueKind.Object || !Is(l, "places", System.Text.Json.JsonValueKind.Array, out var places)) continue;
+                        var n = places.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+                        var line = new List<(double x, double z)>();
+                        for (int i = 0; i + 3 < n.Length; i += 4) line.Add((n[i], n[i + 2]));
+                        if (line.Count < 2) continue;
+                        r.Lines.Add(line);
+                        r.Km += (Is(l, "length", System.Text.Json.JsonValueKind.Number, out var len) ? len.GetDouble()
+                                 : line.Skip(1).Zip(line, (a, b) => Math.Sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z))).Sum()) / 1000;
+                    }
+                if (Is(doc.RootElement, "stations", System.Text.Json.JsonValueKind.Array, out var stations))
+                    foreach (var st in stations.EnumerateArray())
+                        if (st.ValueKind == System.Text.Json.JsonValueKind.Object && Is(st, "x", System.Text.Json.JsonValueKind.Number, out var x) && Is(st, "z", System.Text.Json.JsonValueKind.Number, out var z))
+                        {
+                            // a station's own track begins at its place and runs its length on in its direction; the lines go from there
+                            double sx = x.GetDouble(), sz = z.GetDouble(), long_ = Is(st, "length", System.Text.Json.JsonValueKind.Number, out var sl) ? sl.GetDouble() : 0;
+                            if (long_ > 0 && long_ < 2000 && Is(st, "yaw", System.Text.Json.JsonValueKind.Number, out var yaw))
+                            {
+                                double a = yaw.GetDouble() * Math.PI / 180, ex = sx + Math.Sin(a) * long_, ez = sz + Math.Cos(a) * long_;
+                                r.Lines.Add(new List<(double x, double z)> { (sx, sz), (ex, ez) });
+                                r.Km += long_ / 1000; sx = (sx + ex) / 2; sz = (sz + ez) / 2;
+                            }
+                            r.Stations.Add((sx, sz));
+                        }
+                return r.Lines.Count > 0 ? r : null;
+            }
+            catch { return null; }
+        }
+
         // ------------------------------------------------------------------ colours
 
         /// <summary>The game's biome colours in biomes.png → the launcher's muted ones.</summary>
@@ -210,12 +276,20 @@ namespace Day8.Launcher
             ("forest", 0, 64, 0, 0x45563C), ("burnt forest", 186, 0, 255, 0x574A50), ("desert", 255, 228, 119, 0x9A8A62),
             ("snow", 255, 255, 255, 0xB9BCB8), ("wasteland", 255, 168, 0, 0x7A644A),
         };
-        public const uint Water = 0x3A5868, Road = 0xD8C8A8, Town = 0xE9DDCB, Trader = 0xE3561A;
+        public const uint Water = 0x3A5868, Road = 0xD8C8A8, Town = 0xE9DDCB, Trader = 0xE3561A, Rail = 0x14100D, RailLight = 0xF4EEE2, Station = 0xF2C14E;
 
-        public static string BiomeOf(byte r, byte g, byte b)
+        /// <summary>Goes up when the map is drawn in another way: pictures kept by an older launcher are then drawn again.</summary>
+        public const int Drawing = 2;
+
+        /// <summary>The map's width: enough to zoom in on a town of a 12 km world.</summary>
+        public const int Pixels = 2048;
+
+        public static string BiomeOf(byte r, byte g, byte b) => BiomeColours[BiomeIndex(r, g, b)].name;
+
+        private static int BiomeIndex(byte r, byte g, byte b)
         {
-            string best = null; int bd = int.MaxValue;
-            foreach (var c in BiomeColours) { int d = Math.Abs(c.r - r) + Math.Abs(c.g - g) + Math.Abs(c.b - b); if (d < bd) { bd = d; best = c.name; } }
+            int best = 0, bd = int.MaxValue;
+            for (int k = 0; k < BiomeColours.Length; k++) { var c = BiomeColours[k]; int d = Math.Abs(c.r - r) + Math.Abs(c.g - g) + Math.Abs(c.b - b); if (d < bd) { bd = d; best = k; } }
             return best;
         }
 
@@ -223,9 +297,9 @@ namespace Day8.Launcher
         /// The map of a made world, px by px, as RGBA (north up), and its facts. Water is where splat4 has blue; roads
         /// are where splat3 has a road; the light comes from the north-west over the height map.
         /// </summary>
-        public static (byte[] rgba, MapFacts facts) Render(string worldDir, int px = 768)
+        public static (byte[] rgba, MapFacts facts) Render(string worldDir, int px = Pixels, bool marks = true)
         {
-            var facts = new MapFacts();
+            var facts = new MapFacts { Drawing = Drawing };
             int size = 0;
             try
             {
@@ -237,23 +311,25 @@ namespace Day8.Launcher
             var dtm = Path.Combine(worldDir, "dtm.raw");
             if (size <= 0 && File.Exists(dtm)) size = (int)Math.Sqrt(new FileInfo(dtm).Length / 2);
             facts.Size = size;
-            var biomes = BlockMax(Path.Combine(worldDir, "biomes.png"), px);
-            // biomes.png has no in-between colours: the block's top value is the colour itself (one pixel of it per map pixel at 768).
+            // The four files are read side by side: of a 12 km world the largest alone takes seconds.
+            byte[] Layer(string file) { var f = Path.Combine(worldDir, file); return File.Exists(f) ? BlockMax(f, px) : null; }
+            var roads = System.Threading.Tasks.Task.Run(() => Layer("splat3.png")); var waters = System.Threading.Tasks.Task.Run(() => Layer("splat4.png"));
+            var biomes = BlockMax(Path.Combine(worldDir, "biomes.png"), px);          // biomes.png has no in-between colours: a block's top value is the colour itself
             var heights = File.Exists(dtm) && size > 0 ? Heights(dtm, size, px) : new float[px * px];
-            var splat3 = File.Exists(Path.Combine(worldDir, "splat3.png")) ? BlockMax(Path.Combine(worldDir, "splat3.png"), px) : null;
-            var splat4 = File.Exists(Path.Combine(worldDir, "splat4.png")) ? BlockMax(Path.Combine(worldDir, "splat4.png"), px) : null;
-            var counts = new Dictionary<string, int>();
+            var splat3 = roads.GetAwaiter().GetResult(); var splat4 = waters.GetAwaiter().GetResult();
+            var counts = new long[BiomeColours.Length];
             var rgba = new byte[px * px * 4];
             double metresPerPx = size > 0 ? size / (double)px : 8;
-            for (int y = 0; y < px; y++)
+            System.Threading.Tasks.Parallel.For(0, px, () => new long[BiomeColours.Length], (y, _, mine) =>
+            {
                 for (int xx = 0; xx < px; xx++)
                 {
                     int i = y * px + xx, o = i * 4;
                     // picture rows: the first is the north; the height map's first row is the south
                     int hy = px - 1 - y;
-                    var bname = BiomeOf(biomes[o], biomes[o + 1], biomes[o + 2]);
-                    counts[bname] = counts.TryGetValue(bname, out var n) ? n + 1 : 1;
-                    uint col = BiomeColours.First(c => c.name == bname).muted;
+                    int b0 = BiomeIndex(biomes[o], biomes[o + 1], biomes[o + 2]);
+                    mine[b0]++;
+                    uint col = BiomeColours[b0].muted;
                     float h = heights[hy * px + xx];
                     float hw = heights[hy * px + Math.Max(0, xx - 1)], hn = heights[Math.Min(px - 1, hy + 1) * px + xx];
                     double shade = 1 + Math.Clamp(((h - hw) + (h - hn)) / metresPerPx * 0.6, -0.28, 0.28);
@@ -265,8 +341,62 @@ namespace Day8.Launcher
                     if (road && !water) { r = r * 0.35 + ((Road >> 16) & 255) * 0.65; g = g * 0.35 + ((Road >> 8) & 255) * 0.65; b = b * 0.35 + (Road & 255) * 0.65; }
                     rgba[o] = (byte)Math.Clamp(r, 0, 255); rgba[o + 1] = (byte)Math.Clamp(g, 0, 255); rgba[o + 2] = (byte)Math.Clamp(b, 0, 255); rgba[o + 3] = 255;
                 }
-            int total = counts.Values.Sum();
-            foreach (var kv in counts.OrderByDescending(k => k.Value)) facts.Biomes[kv.Key] = kv.Value / (double)Math.Max(1, total);
+                return mine;
+            }, mine => { lock (counts) for (int k = 0; k < counts.Length; k++) counts[k] += mine[k]; });
+            long total = Math.Max(1, counts.Sum());
+            foreach (var k in Enumerable.Range(0, counts.Length).Where(k => counts[k] > 0).OrderByDescending(k => counts[k])) facts.Biomes[BiomeColours[k].name] = counts[k] / (double)total;
+
+            int ToPx(int metres) => (int)((metres + size / 2.0) * px / size);
+            double scale = px / 768.0;                       // marks keep their size on the page, whatever the picture's width
+            int Mark(double r) => Math.Max(1, (int)Math.Round(r * scale));
+            void Dot(int cx, int cy, int rad, uint c, double a)
+            {
+                for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++)
+                {
+                    int X = cx + dx, Y = cy + dy;
+                    if (X < 0 || Y < 0 || X >= px || Y >= px || dx * dx + dy * dy > rad * rad) continue;
+                    int o = (Y * px + X) * 4;
+                    rgba[o] = (byte)(rgba[o] * (1 - a) + ((c >> 16) & 255) * a); rgba[o + 1] = (byte)(rgba[o + 1] * (1 - a) + ((c >> 8) & 255) * a); rgba[o + 2] = (byte)(rgba[o + 2] * (1 - a) + (c & 255) * a);
+                }
+            }
+            // The railway as maps show one: a dark line with light sleepers, and a square for each station.
+            void DrawRails()
+            {
+                if (size <= 0 || !(Rails(worldDir) is MapRails rails)) return;
+                facts.RailKm = Math.Round(rails.Km, 1); facts.Stations = rails.Stations.Count;
+                if (!marks) return;
+                double Px(double metres) => (metres + size / 2.0) * px / size;
+                foreach (var light in new[] { false, true })
+                    foreach (var line in rails.Lines)
+                    {
+                        double along = 0;
+                        for (int i = 1; i < line.Count; i++)
+                        {
+                            double x0 = Px(line[i - 1].x), y0 = px - 1 - Px(line[i - 1].z), x1 = Px(line[i].x), y1 = px - 1 - Px(line[i].z);
+                            double len = Math.Sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+                            if (len > px / 8.0) continue;                      // a jump in the file is no track
+                            int steps = Math.Max(1, (int)Math.Ceiling(len * 2));
+                            for (int k = 0; k < steps; k++)
+                            {
+                                double t = k / (double)steps, at = along + len * t;
+                                if (light && at % (9 * scale) > 4.5 * scale) continue;
+                                Dot((int)Math.Round(x0 + (x1 - x0) * t), (int)Math.Round(y0 + (y1 - y0) * t), (int)Math.Round((light ? 1 : 2) * scale), light ? RailLight : Rail, 1);
+                            }
+                            along += len;
+                        }
+                    }
+                void Square(int cx, int cy, int half, uint c)
+                {
+                    for (int y = Math.Max(0, cy - half); y <= Math.Min(px - 1, cy + half); y++)
+                        for (int x = Math.Max(0, cx - half); x <= Math.Min(px - 1, cx + half); x++)
+                        { int o = (y * px + x) * 4; rgba[o] = (byte)(c >> 16); rgba[o + 1] = (byte)(c >> 8); rgba[o + 2] = (byte)c; }
+                }
+                foreach (var st in rails.Stations)
+                {
+                    int sx = (int)Math.Round(Px(st.x)), sy = (int)Math.Round(px - 1 - Px(st.z));
+                    Square(sx, sy, (int)Math.Round(6 * scale), Rail); Square(sx, sy, (int)Math.Round(4 * scale), Station);
+                }
+            }
 
             var prefabsXml = Path.Combine(worldDir, "prefabs.xml");
             if (File.Exists(prefabsXml) && size > 0)
@@ -275,42 +405,34 @@ namespace Day8.Launcher
                 facts.Buildings = prefabs.Count(p => IsBuilding(p.name));
                 facts.Wilderness = prefabs.Count(p => WildPrefixes.Any(w => p.name.StartsWith(w)));
                 facts.Towns = CountTowns(prefabs);
-                int ToPx(int metres) => (int)((metres + size / 2.0) * px / size);
-                void Dot(int cx, int cy, int rad, uint c, double a)
-                {
-                    for (int dy = -rad; dy <= rad; dy++) for (int dx = -rad; dx <= rad; dx++)
-                    {
-                        int X = cx + dx, Y = cy + dy;
-                        if (X < 0 || Y < 0 || X >= px || Y >= px || dx * dx + dy * dy > rad * rad) continue;
-                        int o = (Y * px + X) * 4;
-                        rgba[o] = (byte)(rgba[o] * (1 - a) + ((c >> 16) & 255) * a); rgba[o + 1] = (byte)(rgba[o + 1] * (1 - a) + ((c >> 8) & 255) * a); rgba[o + 2] = (byte)(rgba[o + 2] * (1 - a) + (c & 255) * a);
-                    }
-                }
-                foreach (var p in prefabs.Where(p => IsBuilding(p.name) && !p.name.StartsWith("trader_")))
-                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 1, Town, 0.55);
+                if (marks) foreach (var p in prefabs.Where(p => IsBuilding(p.name) && !p.name.StartsWith("trader_")))
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), Mark(1), Town, 0.55);
+                DrawRails();
                 foreach (var p in prefabs.Where(p => p.name.StartsWith("trader_")))
                 {
                     facts.TraderSpots.Add(new TraderSpot { Name = p.name.Substring("trader_".Length), X = p.x, Z = p.z });
-                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 6, 0x1A1512, 0.9);
-                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), 4, Trader, 1);
+                    if (!marks) continue;
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), Mark(6), 0x1A1512, 0.9);
+                    Dot(ToPx(p.x), px - 1 - ToPx(p.z), Mark(4), Trader, 1);
                 }
                 facts.Traders = facts.TraderSpots.Count;
             }
+            else DrawRails();
             return (rgba, facts);
         }
 
-        /// <summary>The map picture (PNG) and the facts of a made world, drawn once and kept beside the worlds; drawn again when
+        /// <summary>The land of a made world as a picture (PNG), without the marks the page draws over it, and the facts; drawn once and kept beside the worlds; drawn again when
         /// the world's files are newer than the kept picture.</summary>
-        public static (string png, MapFacts facts) Cached(string worldDir, int px = 768)
+        public static (string png, MapFacts facts) Cached(string worldDir, int px = Pixels)
         {
             var png = CachePath(worldDir);
             var json = Path.ChangeExtension(png, ".json");
             var newest = WorldGen.LastWrite(worldDir);
             if (File.Exists(png) && File.Exists(json) && File.GetLastWriteTimeUtc(png) >= newest)
             {
-                try { return (png, System.Text.Json.JsonSerializer.Deserialize<MapFacts>(File.ReadAllText(json), JsonOptions)); } catch { }
+                try { var kept = System.Text.Json.JsonSerializer.Deserialize<MapFacts>(File.ReadAllText(json), JsonOptions); if (kept.Drawing == Drawing) return (png, kept); } catch { }
             }
-            var (rgba, facts) = Render(worldDir, px);
+            var (rgba, facts) = Render(worldDir, px, marks: false);
             Directory.CreateDirectory(Path.GetDirectoryName(png));
             WritePng(png, rgba, px, px);
             File.WriteAllText(json, System.Text.Json.JsonSerializer.Serialize(facts, JsonOptions));

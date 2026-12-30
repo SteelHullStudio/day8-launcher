@@ -60,7 +60,7 @@ namespace Day8.Launcher.App
             else if (view == "servers") w.ShowBrowser();
             else if (view == "error") { w.ShowBrowser(); w.ShowSampleError(); }
             else if (view == "solo") w.ShowSingleplayer();
-            else if (view == "worldgen") w.ShowWorldGen();
+            else if (view == "worldgen") w.ShowWorldGen(Environment.GetEnvironmentVariable("DAY8_SHOT_WORLDGEN"));
             else if (view == "resources") w.ShowResources();
             else if (view == "codemods") { w.ShowSingleplayer(); w.ShowSampleCodeMods(); }
             else if (view == "report") { w.ShowSingleplayer(); w.ShowSampleReport(); }
