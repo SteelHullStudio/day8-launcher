@@ -2,7 +2,29 @@
 
 A free [7 Days to Die mod launcher](https://day8.steelhullstudio.nl/launcher/) for Windows and Linux, by Steel Hull Studio. Join a modded server with one click: the launcher gets the server's mods automatically and starts the game. Or play your own world with mods. It belongs to **Day8**, the platform for modded 7 Days to Die servers.
 
-What it does:
+## Install with one line
+
+**Windows:** right-click the Start button, choose **Terminal** (Windows PowerShell and Command Prompt work too), paste this line and press Enter:
+
+```powershell
+powershell -c "irm https://day8.steelhullstudio.nl/win/ | iex"
+```
+
+**Linux and Steam Deck:** paste this line in a terminal:
+
+```bash
+curl -fsSL https://day8.steelhullstudio.nl/downloads/launcher/install.sh | bash
+```
+
+That is all: the launcher starts, stands in your Start menu or app menu and on your desktop, and keeps itself up to date. No administrator rights or root needed. The line runs our install script ([Windows](packaging/windows/install.ps1), [Linux](packaging/linux/install.sh)). It downloads the launcher from our own site, checks it against the published SHA-256 and puts it in your own user folder: `%LOCALAPPDATA%\Day8\Launcher` or `~/.local/share/day8/launcher`.
+
+### Windows warns about the .exe?
+
+The launcher has no signature yet, so browsers and Windows SmartScreen do not know who made it and warn about every new version ("Windows protected your PC"). It does not mean that something was found in the file. **The one-line install above does not get that warning.**
+
+Rather use the file, from the [releases](../../releases) or from [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/956)? Compare its SHA-256 with `SHA256SUMS` in the release, start it, and choose **More info**, then **Run anyway**. For a zip: right-click it, **Properties**, tick **Unblock**, and unzip it after that. Smart App Control (Windows 11) blocks every program without a signature and has no list of exceptions; the install script tells you if it is on.
+
+## What it does
 - shows the Day8 server list;
 - downloads a server's mods automatically;
 - starts 7 Days to Die (without EAC) and connects;
@@ -13,14 +35,6 @@ What it does:
 It runs on Windows and on Linux (through Proton).
 
 ![7 Days to Die mod launcher: the World generator of the Day8 Launcher with the map of a world it just made](docs/screenshot-world-generator.png)
-
-## Install
-- **Windows:** in Terminal (right-click Start), run `irm https://day8.steelhullstudio.nl/win/ | iex`.
-  It installs to `%LOCALAPPDATA%\Day8\Launcher` with Start menu and desktop shortcuts. No administrator rights needed.
-- **Linux:** run `curl -fsSL https://day8.steelhullstudio.nl/downloads/launcher/install.sh | bash`.
-  It installs to `~/.local/share/day8/launcher` with app menu and desktop shortcuts.
-- **Releases:** the files are on the [GitHub releases](../../releases) page and at https://day8.steelhullstudio.nl/launcher/, and on [Nexus Mods](https://www.nexusmods.com/7daystodie/mods/956).
-  The launcher updates itself after that.
 
 ## Updates
 - The launcher always runs the newest version of your update channel (stable, or development in Settings).

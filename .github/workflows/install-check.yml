@@ -1,0 +1,102 @@
+# Installs the launcher on clean machines with the one-line installs players use, live from day8.steelhullstudio.nl.
+# By hand only:  gh workflow run install-check.yml
+# Windows: the line in Command Prompt, Windows PowerShell and PowerShell 7, and the short form in PowerShell. Each time
+# the file must be the published one, carry no "from the internet" mark, have its two shortcuts and be running.
+# It also checks what the readme of the download says: a zip that was unblocked first unpacks without that mark.
+name: Install check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [cmd, powershell, pwsh, short]
+    steps:
+      - name: Command Prompt
+        if: matrix.from == 'cmd'
+        shell: cmd
+        run: powershell -c "irm https://day8.steelhullstudio.nl/win/ | iex"
+
+      - name: Windows PowerShell
+        if: matrix.from == 'powershell'
+        shell: powershell
+        run: powershell -c "irm https://day8.steelhullstudio.nl/win/ | iex"
+
+      - name: PowerShell 7
+        if: matrix.from == 'pwsh'
+        shell: pwsh
+        run: powershell -c "irm https://day8.steelhullstudio.nl/win/ | iex"
+
+      - name: The short form, only for PowerShell
+        if: matrix.from == 'short'
+        shell: powershell
+        run: irm https://day8.steelhullstudio.nl/win/ | iex
+
+      - name: What is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:LOCALAPPDATA\Day8\Launcher\Day8Launcher.exe"
+          $want = (Invoke-RestMethod https://day8.steelhullstudio.nl/downloads/launcher/latest.json)
+          $bad = @()
+          if (-not (Test-Path $exe)) { throw "no launcher at $exe" }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $want.files.'app-win-x64'.sha256) { $bad += 'another file than the published one' }
+          if (Get-Item $exe -Stream Zone.Identifier -ErrorAction SilentlyContinue) { $bad += 'the file carries the "from the internet" mark' }
+          foreach ($place in 'Programs', 'Desktop') {
+            $lnk = Join-Path ([Environment]::GetFolderPath($place)) 'Day8 Launcher.lnk'
+            if (-not (Test-Path $lnk)) { $bad += "no shortcut in $place" }
+          }
+          Start-Sleep 5
+          if (-not (Get-Process Day8Launcher -ErrorAction SilentlyContinue)) { $bad += 'the launcher is not running' }
+          if ($bad) { throw ($bad -join '; ') }
+          Write-Host "Launcher $($want.version): the published file, no mark, both shortcuts, running"
+
+      - name: A zip that was unblocked first
+        if: matrix.from == 'cmd'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'zip'; New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\Day8\Launcher\Day8Launcher.exe" "$dir\Day8Launcher-win-x64.exe"
+          Compress-Archive "$dir\Day8Launcher-win-x64.exe" "$dir\download.zip"
+          $shell = New-Object -ComObject Shell.Application
+          function Unpack($to) {   # the way the Explorer unpacks
+            New-Item -ItemType Directory -Force "$dir\$to" | Out-Null
+            $shell.NameSpace("$dir\$to").CopyHere($shell.NameSpace("$dir\download.zip").Items(), 0x14)
+            $file = "$dir\$to\Day8Launcher-win-x64.exe"; $size = (Get-Item "$dir\Day8Launcher-win-x64.exe").Length
+            for ($i = 0; $i -lt 60; $i++) { if ((Test-Path $file) -and (Get-Item $file).Length -eq $size) { break }; Start-Sleep 1 }
+            Start-Sleep 2
+            [bool](Get-Item $file -Stream Zone.Identifier -ErrorAction SilentlyContinue)
+          }
+          Set-Content "$dir\download.zip" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          $before = Unpack 'marked'
+          Unblock-File "$dir\download.zip"
+          $after = Unpack 'unblocked'
+          Write-Host "from the zip as downloaded: mark = $before; after Unblock on the zip: mark = $after"
+          if (-not $before -or $after) { throw 'the readme is not right about Unblock' }
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: The line
+        run: curl -fsSL https://day8.steelhullstudio.nl/downloads/launcher/install.sh | bash
+
+      - name: What is installed
+        run: |
+          set -euo pipefail
+          exe=~/.local/share/day8/launcher/Day8Launcher
+          want=$(curl -fsSL https://day8.steelhullstudio.nl/downloads/launcher/latest.json | python3 -c "import json,sys; print(json.load(sys.stdin)['files']['app-linux-x64']['sha256'])")
+          [ "$(sha256sum "$exe" | cut -d' ' -f1)" = "$want" ]
+          [ -x "$exe" ]
+          grep -q "$exe" ~/.local/share/applications/day8-launcher.desktop
+          [ "$(readlink ~/.local/bin/day8-launcher-app)" = "$exe" ]
+          echo "The published file, executable, in the app menu, with its command"
