@@ -770,6 +770,11 @@ namespace Day8.Launcher
             return null;
         }
 
+        /// <summary>What a player gets with another seed, for the start's card: other land, or a drawn map that is always the same.</summary>
+        public static string LandLine(WorldPreset p) =>
+            p.Size is int one ? $"Always the same land, {one / 1024} km"
+            : p.Sizes.Count > 0 ? $"New land with every seed, {p.Sizes.Min() / 1024} to {p.Sizes.Max() / 1024} km" : "New land with every seed";
+
         /// <summary>The own world's options for making a world only: the game's generator with the chosen seed and size, and as
         /// resources only the packs that are switched on (nothing else of the player's resources).</summary>
         public static LocalServerOptions MakeOptions(string seed, int size, IEnumerable<string> packs, IEnumerable<string> resourceLines = null) => new LocalServerOptions

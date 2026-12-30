@@ -3,7 +3,7 @@
     { "id": "classic", "name": "Classic", "what": "The game's own generator, the same world as its own menu makes for this seed and size.", "needs": [] },
     { "id": "heartland", "name": "Heartland", "what": "Green land with mountains, lakes and rivers, and wasteland all round whose outer half is deadly. A new Day8 server starts with it.", "needs": [ "d8-world" ], "luaPreset": "heartland" },
     { "id": "green-island", "name": "Green island", "what": "One green island in the sea, a dangerous edge, no snow or desert.", "needs": [ "d8-world" ], "luaPreset": "green-island" },
-    { "id": "greatlake", "name": "Great lake", "what": "Day8's own drawn map with a capital, towns and highways, and a railway when d8-rails is on: the same land for everybody.", "needs": [ "d8-world" ], "luaPreset": "greatlake", "size": 12288 },
+    { "id": "greatlake", "name": "Great lake", "what": "Day8's own drawn map with a capital, towns and highways, and a railway when d8-rails is on.", "needs": [ "d8-world" ], "luaPreset": "greatlake", "size": 12288 },
     { "id": "example", "name": "Example map", "what": "A small drawn map to make your own from: a lake with a river, a mountain, five towns and roads.", "needs": [ "d8-world" ], "luaPreset": "example", "size": 6144 }
   ],
   "sizes": [ 4096, 6144, 8192, 10240, 12288 ],

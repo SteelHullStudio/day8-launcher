@@ -122,9 +122,7 @@ namespace Day8.Launcher.App
                                    Child = new TextBlock { Text = p.PackFolder != null ? "A start from the pack in " + p.PackFolder : "A picture follows with the first world made with it", Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10) } });
                 body.Children.Add(new TextBlock { Text = p.Name, FontWeight = FontWeight.SemiBold, FontSize = 15, Foreground = Fg, TextWrapping = TextWrapping.Wrap });
                 body.Children.Add(new TextBlock { Text = p.What, Foreground = Muted, FontSize = 11, TextWrapping = TextWrapping.Wrap });
-                if (p.Size is int drawnFor) body.Children.Add(new TextBlock { Text = $"Map of {drawnFor / 1024} km ({drawnFor})", Foreground = Fg, FontSize = 11 });
-                else if (p.Sizes.Count > 0) body.Children.Add(new TextBlock { Text = $"{p.Sizes.Min() / 1024} to {p.Sizes.Max() / 1024} km", Foreground = Muted, FontSize = 11 });
-                else if (p.LuaPreset != null) body.Children.Add(new TextBlock { Text = "Any size", Foreground = Muted, FontSize = 11 });
+                body.Children.Add(new TextBlock { Text = WorldGen.LandLine(p), Foreground = Fg, FontSize = 11, TextWrapping = TextWrapping.Wrap });
                 if (missing.Count > 0) body.Children.Add(new TextBlock { Text = "Needs " + string.Join(", ", missing), Foreground = Warn, FontSize = 11 });
                 var b = new Button
                 {
@@ -165,7 +163,7 @@ namespace Day8.Launcher.App
             left.Children.Add(new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
-                Children = { Field("Seed", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { seed, dice } }), Field("Size", size) },
+                Children = { Field(chosenPreset?.Size != null ? "Seed (for the buildings and woods)" : "Seed", new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { seed, dice } }), Field("Size", size) },
             });
             left.Children.Add(sizeHint);
             left.Children.Add(sizeWrong);
