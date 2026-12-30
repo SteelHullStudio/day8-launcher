@@ -67,21 +67,24 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'zip'; New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item "$env:LOCALAPPDATA\Day8\Launcher\Day8Launcher.exe" "$dir\Day8Launcher-win-x64.exe"
           Compress-Archive "$dir\Day8Launcher-win-x64.exe" "$dir\download.zip"
+          # The way the Explorer unpacks, each time in a process of its own: a process remembers where a zip came from.
+          Set-Content "$dir\unpack.ps1" @'
+          param($zip, $to, $size)
+          New-Item -ItemType Directory -Force $to | Out-Null
           $shell = New-Object -ComObject Shell.Application
-          function Unpack($to) {   # the way the Explorer unpacks
-            New-Item -ItemType Directory -Force "$dir\$to" | Out-Null
-            $shell.NameSpace("$dir\$to").CopyHere($shell.NameSpace("$dir\download.zip").Items(), 0x14)
-            $file = "$dir\$to\Day8Launcher-win-x64.exe"; $size = (Get-Item "$dir\Day8Launcher-win-x64.exe").Length
-            for ($i = 0; $i -lt 60; $i++) { if ((Test-Path $file) -and (Get-Item $file).Length -eq $size) { break }; Start-Sleep 1 }
-            Start-Sleep 2
-            [bool](Get-Item $file -Stream Zone.Identifier -ErrorAction SilentlyContinue)
-          }
-          Set-Content "$dir\download.zip" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-          $before = Unpack 'marked'
-          Unblock-File "$dir\download.zip"
-          $after = Unpack 'unblocked'
-          Write-Host "from the zip as downloaded: mark = $before; after Unblock on the zip: mark = $after"
-          if (-not $before -or $after) { throw 'the readme is not right about Unblock' }
+          $shell.NameSpace($to).CopyHere($shell.NameSpace($zip).Items(), 0x14)
+          $file = Join-Path $to 'Day8Launcher-win-x64.exe'
+          for ($i = 0; $i -lt 60; $i++) { if ((Test-Path $file) -and (Get-Item $file).Length -eq $size) { break }; Start-Sleep 1 }
+          Start-Sleep 2
+          if (-not (Test-Path $file)) { 'not unpacked' } elseif (Get-Item $file -Stream Zone.Identifier -ErrorAction SilentlyContinue) { 'mark' } else { 'no mark' }
+          '@
+          $size = (Get-Item "$dir\Day8Launcher-win-x64.exe").Length
+          foreach ($n in 'plain', 'marked', 'unblocked') { Copy-Item "$dir\download.zip" "$dir\$n.zip" }
+          foreach ($n in 'marked', 'unblocked') { Set-Content "$dir\$n.zip" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3" }
+          Unblock-File "$dir\unblocked.zip"
+          $got = foreach ($n in 'plain', 'marked', 'unblocked') { powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\unpack.ps1" "$dir\$n.zip" "$dir\$n" $size }
+          Write-Host "never marked: $($got[0]); as downloaded: $($got[1]); unblocked first: $($got[2])"
+          if (($got -join ',') -ne 'no mark,mark,no mark') { throw 'the readme is not right about Unblock' }
 
   linux:
     runs-on: ubuntu-latest

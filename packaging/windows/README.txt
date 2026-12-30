@@ -41,6 +41,8 @@ powershell -c "irm https://day8.steelhullstudio.nl/win/ | iex"
   Why does Windows warn? The launcher has no signature yet, so Windows
   does not know who made it and warns about every new version. It does
   not mean that something was found in the file.
+  What more than 60 virus scanners say about this very file:
+  https://www.virustotal.com/gui/file/{sha256}
 
   Is your file really ours? In Terminal, in the folder with the file:
     certutil -hashfile Day8Launcher-win-x64.exe SHA256
