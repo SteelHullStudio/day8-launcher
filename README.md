@@ -1,6 +1,6 @@
-# Day8 Launcher
+# Day8 Launcher: a 7 Days to Die mod launcher
 
-The player launcher for **Day8**, by Steel Hull Studio. Day8 is a platform for modded 7 Days to Die servers.
+A free [7 Days to Die mod launcher](https://day8.steelhullstudio.nl/launcher/) for Windows and Linux, by Steel Hull Studio. Join a modded server with one click: the launcher gets the server's mods automatically and starts the game. Or play your own world with mods. It belongs to **Day8**, the platform for modded 7 Days to Die servers.
 
 What it does:
 - shows the Day8 server list;
@@ -12,7 +12,7 @@ What it does:
 
 It runs on Windows and on Linux (through Proton).
 
-![Day8 Launcher](docs/screenshot-servers.png)
+![7 Days to Die mod launcher: the World generator of the Day8 Launcher with the map of a world it just made](docs/screenshot-world-generator.png)
 
 ## Install
 - **Windows:** in Terminal (right-click Start), run `irm https://day8.steelhullstudio.nl/win/ | iex`.
