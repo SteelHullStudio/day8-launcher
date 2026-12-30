@@ -85,7 +85,7 @@ internal static class Program
                 Console.WriteLine("\nThis is the command-line version of the Day8 Launcher, for scripts and servers.\n" +
                                   "Looking for the normal launcher with a window? Install it from PowerShell:\n" +
                                   "  irm https://day8.steelhullstudio.nl/win/ | iex\n" +
-                                  "or see https://day8.steelhullstudio.nl/launcher/");
+                                  "or see https://day8.steelhullstudio.nl/launcher/?utm_source=launcher");
             Console.Write("\nPress Enter to close.");
             try { Console.ReadLine(); } catch { }
         }

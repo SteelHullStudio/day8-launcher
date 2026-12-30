@@ -901,6 +901,8 @@ namespace Day8.Launcher.App
 
         private static void OpenUrl(string url)
         {
+            if (string.IsNullOrEmpty(url)) return;
+            url = "\"" + ResourceLinks.FromLauncher(url).Replace("\"", "%22") + "\"";       // in quotes: Explorer opens a folder for a bare address with ? and =
             try { Process.Start(new ProcessStartInfo(GameInstall.IsWindows ? "explorer" : "xdg-open", url) { UseShellExecute = false }); } catch { }
         }
 

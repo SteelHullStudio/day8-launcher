@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 
 namespace Day8.Launcher
 {
@@ -11,6 +13,19 @@ namespace Day8.Launcher
     {
         /// <summary>The page of a mod on Nexus Mods (7 Days to Die).</summary>
         public static string Nexus(int id) => $"https://www.nexusmods.com/7daystodie/mods/{id}";
+
+        /// <summary>
+        /// A page of the Day8 site or a mod page on Nexus gets utm_source=launcher when it is opened from here, so the site can count
+        /// which visits come from the launcher. Files, the api and every other address stay as they are.
+        /// </summary>
+        public static string FromLauncher(string url)
+        {
+            if (url == null || url.Contains("utm_source=") || !Regex.IsMatch(url,
+                @"^https://(day8\.steelhullstudio\.nl(/(?!downloads/|api/|win(/|$))|$)|www\.nexusmods\.com/7daystodie/mods/\d+(?=[/?#]|$))")) return url;
+            int at = url.IndexOf('#'); string page = at < 0 ? url : url.Substring(0, at), anchor = at < 0 ? "" : url.Substring(at);
+            if (page.IndexOf('/', "https://".Length) < 0) page += "/";
+            return page + (page.Contains('?') ? "&" : "?") + "utm_source=launcher" + anchor;
+        }
 
         /// <summary>The site's directory of resources, after Nexus.</summary>
         public const string Directory = "https://day8.steelhullstudio.nl/resources/";
