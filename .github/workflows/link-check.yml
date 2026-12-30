@@ -1,0 +1,39 @@
+# Does a link the launcher opens on Windows reach the browser, with everything behind the question mark? By hand only:
+#   gh workflow run link-check.yml
+# The way MainWindow.OpenUrl does it: Explorer with the address in quotes. A page on 127.0.0.1 writes down what was asked for.
+name: Link check
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  link:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Open two addresses and see what the browser asks for
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # No welcome screen of the browser in front of the page.
+          New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' | Out-Null
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' HideFirstRunExperience 1 -Type DWord
+          $log = Join-Path $env:RUNNER_TEMP 'asked.log'
+          $http = Start-Process python -ArgumentList '-I', '-m', 'http.server', '18777', '--bind', '127.0.0.1', '--directory', $env:RUNNER_TEMP -PassThru -RedirectStandardError $log -RedirectStandardOutput "$log.out"
+          Start-Sleep 3
+          function Asked([string]$path) { (Get-Content $log -Raw -ErrorAction SilentlyContinue) -like "*GET $path HTTP*" }
+          function Open([string]$argument, [string]$path) {
+            $i = [Diagnostics.ProcessStartInfo]::new('explorer', $argument); $i.UseShellExecute = $false
+            [void][Diagnostics.Process]::Start($i)
+            for ($n = 0; $n -lt 45; $n++) { if (Asked $path) { return $true }; Start-Sleep 1 }
+            return $false
+          }
+          $plain = Open '"http://127.0.0.1:18777/plain"' '/plain'
+          $tagged = Open '"http://127.0.0.1:18777/tagged/?tab=files&utm_source=launcher"' '/tagged/?tab=files&utm_source=launcher'
+          $bare = Open 'http://127.0.0.1:18777/bare/?utm_source=launcher' '/bare/?utm_source=launcher'
+          Write-Host "in quotes, no question mark: $plain"; Write-Host "in quotes, with a source: $tagged"; Write-Host "without quotes, with a source (for comparison): $bare"
+          Get-Content $log | Select-Object -First 12 | Write-Host
+          Stop-Process -Id $http.Id -Force -ErrorAction SilentlyContinue
+          if (-not $tagged) { exit 1 }
