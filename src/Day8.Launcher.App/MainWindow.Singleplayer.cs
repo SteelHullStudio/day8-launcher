@@ -528,6 +528,10 @@ namespace Day8.Launcher.App
                         "Press Retry: the server may still have been starting.",
                         "If it keeps failing, a resource in your singleplayer resources folder may be broken: the details say which file. On the Singleplayer page press \"Open the resources folder\", move that resource out of it, press Reload, then Retry.");
                 }
+                // The world the server runs, as the mod it comes in: the game reads it from this PC instead of fetching it (no code comes along).
+                var packMods = sync.ModDirs.Where(d => CodeModGuard.Check(new[] { d }, null).Count == 0).ToList();
+                var linked = await Task.Run(() => Day8Profile.AddMods(shadow, packMods));
+                if (linked.Count > 0) LauncherLog.Write("singleplayer: linked into the game: " + string.Join(", ", linked));
                 var extra = server.UiArgs();
                 extra.AddRange(sync.GameArgs());
                 extra.AddRange(LocalServer.ProfileArguments());

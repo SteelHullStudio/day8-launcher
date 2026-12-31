@@ -195,6 +195,26 @@ namespace Day8.Launcher
             File.SetLastWriteTimeUtc(dst, s.LastWriteTimeUtc);
         }
 
+        /// <summary>
+        /// Links the mods a server brings (its world, Day8World) into a profile <see cref="Prepare"/> made before that server ran:
+        /// singleplayer, where the server starts from the same folder. Without it the game does not find the world that lies on this
+        /// PC and fetches it from the server, slowly. The next Prepare takes the links away again.
+        /// </summary>
+        public static List<string> AddMods(GameInstall shadow, IEnumerable<string> modDirs)
+        {
+            var mods = Path.Combine(shadow.GameDir, "Mods");
+            var added = new List<string>();
+            foreach (var d in modDirs ?? Enumerable.Empty<string>())
+            {
+                if (!Directory.Exists(d)) continue;
+                var n = Path.GetFileName(d.TrimEnd(Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(mods);
+                Link(Path.Combine(mods, n), d);
+                added.Add(n);
+            }
+            return added;
+        }
+
         private static void Link(string at, string target)
         {
             var current = LinkTargetOf(at);

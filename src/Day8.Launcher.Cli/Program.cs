@@ -561,6 +561,7 @@ internal static class Program
 
         var server = LocalServer.AsServer(state);
         var sync = await SyncWithConsole(server);
+        Day8Profile.AddMods(shadow, sync.ModDirs.Where(d => CodeModGuard.Check(new[] { d }, null).Count == 0));   // the world: read from this PC
         var extra = server.UiArgs().Concat(sync.GameArgs()).Concat(LocalServer.ProfileArguments()).ToList();
         var nui = await EnsureNuiWithConsole(args.Contains("--no-nui"));
         if (nui != null) extra.Add(NuiPackage.GameArg(nui));
